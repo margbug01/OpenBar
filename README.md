@@ -51,13 +51,14 @@ Most "TradingView alternatives" either wrap a heavy browser tab in Electron, loc
 
 ## Supported Markets & Data Feeds
 
-OpenBar combines **8 global asset classes** in one instant symbol search (<kbd>⌘K</kbd> or start typing anywhere on the chart) and one customizable watchlist:
+OpenBar combines **9 global asset classes** in one instant symbol search (<kbd>⌘K</kbd> or start typing anywhere on the chart) and one customizable watchlist:
 
 | Market | Example symbols | Public data source | Latency & behavior |
 |---|---|---|---|
 | **Crypto Spot** | `BTCUSDT`, `BYBIT:ETHUSDT`, `MEXC:SOLUSDT` | Binance (`data-api.binance.vision`), Bybit v5, MEXC | Real-time WebSocket, 1,300+ Binance spot pairs, configurable daily open anchor |
 | **USDT Perpetuals** | `BTCUSDT.P`, `BYBIT:BTCUSDT.P`, `MEXC:ETHUSDT.P` | Binance (`fapi.binance.com`), Bybit, MEXC | Real-time stream with mark price, funding rate, and settlement countdown |
 | **CME Futures** | `CME:NQ`, `CME:MNQ`, `CME:ES`, `CME:MES`, `CME:MGC`, `CME:MCL`, `CME:SI` | Yahoo Finance public feed | Real exchange prints (10-min delayed) with **ETH / RTH** session switching |
+| **China Futures** | `SHFE:au`, `DCE:i`, `CZCE:SA`, `CFFEX:IF`, `INE:sc`, `GFEX:si` (or `SHFE:au2506`) | **TqSdk (default)** / optional **CTP MdApi** | TqSdk via [`tqsdk-go`](https://github.com/pseudocodes/tqsdk-go) (`TQ_AUTH_*`); CTP with `-tags ctp` using [`go2ctp`](https://github.com/pseudocodes/go2ctp) (Linux/macOS) or [`ctp-go`](https://github.com/kkqy/ctp-go) (Windows) |
 | **Forex (18 pairs)** | `FX:EURUSD`, `FX:USDJPY`, `FX:USDCNH` | Yahoo Finance (majors, crosses, CNH/CNY/HKD) | London midnight day boundary, daily bars built from hourly feed (730 days), no volume bars |
 | **US Stocks & ETFs** | `US:NVDA`, `US:AAPL`, `US:QQQ` | Local Nasdaq symbol list + Yahoo Finance | Intraday market quotes, instant local search, public company icons |
 | **China A-Shares & Indices** | `SSE:600795`, `SSE:000001`, `SZSE:399006` | **Eastmoney primary + automatic Tencent failover** | Forward-adjusted prices, per-host cooldown gates, seamless backup when throttled |
@@ -70,6 +71,7 @@ OpenBar combines **8 global asset classes** in one instant symbol search (<kbd>�
 - **System proxy support**: OpenBar automatically picks up OS system proxy settings (Windows Network Proxy / macOS System Settings › Proxy) and `HTTPS_PROXY` / `HTTP_PROXY` environment variables without restarting.
 - **US stocks & logos**: Full Nasdaq ticker list refreshes weekly from `www.nasdaqtrader.com` into local cache; company icons load once from Financial Modeling Prep public logos; crypto icons cache locally from Binance public assets.
 - **China & HK dual-source failover**: Eastmoney `push2` (quotes) and `push2his` (K-lines) use independent host-level cooldown gates. Whenever Eastmoney rejects connections or enters cooldown, OpenBar transparently switches to Tencent (`web.ifzq.gtimg.cn` / `ifzq.gtimg.cn` / `qt.gtimg.cn`) for K-lines, live polling, quotes, and symbol metadata, and switches back once Eastmoney recovers.
+- **China futures (TqSdk / CTP)**: Default feed is TqSdk (`TQ_AUTH_USER` / `TQ_AUTH_PASS` or settings `TqUser`/`TqPass`). Product ids like `SHFE:au` map to main continuous `KQ.m@SHFE.au`. Optional CTP: set `CnFuturesSource` to `ctp` and `CTP_*` env vars; rebuild with `-tags ctp` plus the CTP MdApi shared library. CTP has no history — K-lines fall back to TqSdk.
 - **Local storage paths**:
   - Settings, watchlists, drawings, alerts, layouts: Windows `%APPDATA%\OpenBar\settings.json`, macOS `~/Library/Application Support/OpenBar/settings.json`.
   - Icon & symbol cache: Windows `%LOCALAPPDATA%\OpenBar`, macOS `~/Library/Caches/OpenBar`.

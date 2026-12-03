@@ -45,6 +45,8 @@ type application struct {
 	bin   market.Binance
 	yahoo market.Yahoo     // CME futures and US stocks
 	east  market.Eastmoney // the search by Chinese names
+	tq    *market.TqSdk    // domestic futures (DIFF / 天勤)
+	ctp   *market.CTP      // optional CTP MdApi; History points at tq
 	post  func(func())     // runs fn on the main thread
 	spawn func(func())     // starts background work; the tests drop it
 	file  string
@@ -167,14 +169,22 @@ type application struct {
 	ed      *scriptEditor
 
 	// The settings dialog: open, and the style and the language as they
-	// were, for 取消.
+	// were, for 取消. beforeTq* / beforeCnSource restore the data-source
+	// fields the same way.
 	dialog, editing bool
 	before          style
+	beforeTqUser    string
+	beforeTqPass    string
+	beforeCnSource  string
 	langBefore      string
 	lang            language
 	page            int
 	picks           map[string]*choice[string]
 	colors          map[string]*choice[ui.Color]
+	// ctxMenuPrice is the candle price when the chart's context menu opened,
+	// kept for the Chosen rebuild (the pointer has usually left the plot by
+	// then, so recomputing it would drop the "添加警报" item and shift IDs).
+	ctxMenuPrice float64
 
 	upd updates
 
@@ -206,8 +216,11 @@ type application struct {
 }
 
 func newApplication(set settings, file string, bin market.Binance, post func(func())) *application {
+	tq := &market.TqSdk{User: set.TqUser, Pass: set.TqPass}
+	ctp := &market.CTP{Config: set.ctpConfig(), History: tq}
 	a := &application{
-		bin: bin, yahoo: market.Yahoo{HTTP: bin.HTTP}, east: market.Eastmoney{HTTP: bin.HTTP}, post: post, file: file, set: set,
+		bin: bin, yahoo: market.Yahoo{HTTP: bin.HTTP}, east: market.Eastmoney{HTTP: bin.HTTP},
+		tq: tq, ctp: ctp, post: post, file: file, set: set,
 		usFound: map[string][]market.Instrument{}, usNames: map[string]string{}, priced: map[string]time.Time{}, dayOpens: map[string]dayOpen{},
 		zhFound: map[string][]market.Instrument{}, zhNames: map[string]string{},
 		usFetch:       func(ctx context.Context) ([]byte, error) { return market.USList(ctx, bin.HTTP) },
@@ -844,17 +857,24 @@ var popularByID = func() map[string]market.Instrument {
 // localMarkets are the markets the search finds without asking anyone,
 // beside the pairs and the stocks: the futures, the currency pairs and the
 // indices, by code and by Chinese name.
-var localMarkets = slices.Concat(market.Futures, market.Forex, market.Indices)
+var localMarkets = slices.Concat(market.Futures, market.CnFutures, market.Forex, market.Indices)
 
-// feedOf is where sym's bars come from: Yahoo for futures, US and Korean
-// stocks, the VIX and currency pairs, Eastmoney for A shares and Hong Kong's,
-// its exchange for a coin's.
+// feedOf is where sym's bars come from: Yahoo for CME/US/FX, Eastmoney for
+// A/HK shares, TqSdk or CTP for domestic futures, else a crypto exchange.
 func (a *application) feedOf(sym string) market.Feed {
 	switch {
 	case market.IsYahoo(sym):
 		return a.yahoo
 	case market.IsEastmoney(sym):
 		return a.east
+	case market.IsCnFuture(sym):
+		if a.set.CnFuturesSource == "ctp" && a.ctp != nil {
+			return a.ctp
+		}
+		if a.tq != nil {
+			return a.tq
+		}
+		return a.ctp
 	}
 	ex, _ := market.ExchangeOf(sym)
 	return ex.Feed(a.bin.HTTP, sym)
@@ -888,6 +908,8 @@ func byFeed(names []string) (groups [][]string) {
 			return "yahoo"
 		case market.IsEastmoney(n):
 			return "east"
+		case market.IsCnFuture(n):
+			return "cnfuture"
 		}
 		ex, _ := market.ExchangeOf(n)
 		if market.IsPerp(n) {
@@ -903,7 +925,7 @@ func byFeed(names []string) (groups [][]string) {
 	for _, ex := range market.Exchanges {
 		order = append(order, ex.Name, ex.Name+".P")
 	}
-	for _, s := range append(order, "yahoo", "east") {
+	for _, s := range append(order, "yahoo", "east", "cnfuture") {
 		if g := by[s]; len(g) > 0 {
 			groups = append(groups, g)
 		}
@@ -1220,8 +1242,10 @@ func venue(sym string) string {
 		return lang.T("币安永续")
 	case !ok:
 		return ex.Name
-	case in.Future:
+	case in.Future && strings.HasPrefix(sym, "CME:"):
 		where = "CME"
+	case in.Future && in.Venue != "":
+		where = lang.T(in.Venue)
 	}
 	if in.Delay > 0 {
 		return lang.F("%s · 晚 %d 分钟", where, int(in.Delay.Minutes()))

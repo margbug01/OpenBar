@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"candle/market"
 )
 
 // settings are kept between runs in %APPDATA%\OpenBar\settings.json, and on
@@ -29,6 +31,16 @@ type settings struct {
 	// FuturesRTH shows futures' intraday bars in the regular trading hours
 	// only (RTH), not the whole electronic session (ETH).
 	FuturesRTH bool `json:",omitempty"`
+	// Domestic futures: TqSdk (default) or CTP. Credentials may also come
+	// from TQ_AUTH_* / CTP_* environment variables.
+	CnFuturesSource string `json:",omitempty"` // "", "tqsdk", or "ctp"
+	TqUser, TqPass  string `json:",omitempty"`
+	CTPFront        string `json:",omitempty"`
+	CTPBroker       string `json:",omitempty"`
+	CTPUser         string `json:",omitempty"`
+	CTPPassword     string `json:",omitempty"`
+	CTPAppID        string `json:",omitempty"`
+	CTPAuthCode     string `json:",omitempty"`
 	// Sections are the watchlist's sections in the order they show, by key
 	// (crypto, futures, us); Folded those folded away.
 	Sections []string `json:",omitempty"`
@@ -102,6 +114,30 @@ func defaultSettings() settings {
 		FavY:         0.01,
 		FavIntervals: slices.Clone(defaultFavIntervals),
 	}
+}
+
+// ctpConfig merges settings with CTP_* environment defaults.
+func (s settings) ctpConfig() market.CTPConfig {
+	cfg := market.DefaultCTPConfig()
+	if s.CTPFront != "" {
+		cfg.Front = s.CTPFront
+	}
+	if s.CTPBroker != "" {
+		cfg.BrokerID = s.CTPBroker
+	}
+	if s.CTPUser != "" {
+		cfg.UserID = s.CTPUser
+	}
+	if s.CTPPassword != "" {
+		cfg.Password = s.CTPPassword
+	}
+	if s.CTPAppID != "" {
+		cfg.AppID = s.CTPAppID
+	}
+	if s.CTPAuthCode != "" {
+		cfg.AuthCode = s.CTPAuthCode
+	}
+	return cfg
 }
 
 func settingsPath() string {

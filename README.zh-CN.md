@@ -51,13 +51,14 @@
 
 ## 支持哪些市场与数据源
 
-OpenBar 在同一个全局搜索框（<kbd>⌘K</kbd> 或直接打字）和自选栏中整合了 **8 大类全球市场**，支持代码、英文名、汉字与拼音首字母（如 `ywd` 英伟达、`pg` 苹果、`nz` 纳指、`oymy` 欧元美元）即时搜索：
+OpenBar 在同一个全局搜索框（<kbd>⌘K</kbd> 或直接打字）和自选栏中整合了 **9 大类全球市场**，支持代码、英文名、汉字与拼音首字母（如 `ywd` 英伟达、`pg` 苹果、`nz` 纳指、`oymy` 欧元美元）即时搜索：
 
 | 市场分类 | 代码写法示例 | 公开数据源 | 延迟与特性说明 |
 |---|---|---|---|
 | **加密货币现货** | `BTCUSDT`、`BYBIT:ETHUSDT`、`MEXC:SOLUSDT` | Binance (`data-api.binance.vision`) / Bybit v5 / MEXC | 实时 WebSocket，含 1300+ 币安现货，可自定义日线/涨跌起点 |
 | **USDT 永续合约** | `BTCUSDT.P`、`BYBIT:BTCUSDT.P`、`MEXC:ETHUSDT.P` | Binance (`fapi.binance.com`) / Bybit / MEXC | 实时推送，图例显示标记价、资金费率与下次结算倒计时（大陆需代理） |
 | **CME 期货** | `CME:NQ`、`CME:MNQ`、`CME:ES`、`CME:MES`、`CME:MGC`、`CME:MCL`、`CME:SI` | Yahoo Finance 公开接口 | 交易所真实成交价，晚 10 分钟，支持 **ETH 全时段 / RTH 常规时段**切换 |
+| **国内期货** | `SHFE:au`、`DCE:i`、`CZCE:SA`、`CFFEX:IF`、`INE:sc`、`GFEX:si`；具体合约如 `SHFE:au2506` | **TqSdk（默认）** / **CTP MdApi（可选）** | TqSdk 走天勤 DIFF（[`tqsdk-go`](https://github.com/pseudocodes/tqsdk-go)），需快期账号；CTP 实时 Tick 需 `-tags ctp` + 柜台库，Go 封装见 [`go2ctp`](https://github.com/pseudocodes/go2ctp)（Linux/macOS）与 [`ctp-go`](https://github.com/kkqy/ctp-go)（Windows） |
 | **外汇（18 对）** | `FX:EURUSD`、`FX:USDJPY`、`FX:USDCNH` | Yahoo Finance（主要/交叉/人民币货币对） | 按伦敦 0 点切日，小时线拼日线（730 天），无成交量柱 |
 | **美股与 ETF** | `US:NVDA`、`US:AAPL`、`US:QQQ` | Nasdaq 本机全量清单 + Yahoo Finance | 盘中价格，本机秒出结果，内置 90+ 常用中文名与公开公司图标 |
 | **沪深 A 股与指数** | `SSE:600795`、`SSE:000001`、`SZSE:399006` | **东方财富优先 + 腾讯行情自动兜底** | 国内直连、前复权，报价与 K 线分域限流冷却，东财拒连自动切换腾讯 |
@@ -71,6 +72,9 @@ OpenBar 在同一个全局搜索框（<kbd>⌘K</kbd> 或直接打字）和自�
 - **币安永续、Bybit、MEXC、Yahoo（期货/外汇/美股/韩股/VIX）**：在中国大陆访问需开启系统代理（Windows「设置 › 网络和 Internet › 代理」、macOS「系统设置 › 网络 › 代理」或 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量）。OpenBar 会自动重读系统代理，无需重启。
 - **美股与中文名**：美股代码清单每周从 `www.nasdaqtrader.com` 缓存到本机；其他美股、A 股与港股中文名按需查询 `searchapi.eastmoney.com`（国内直连）；美股图标来自 Financial Modeling Prep 公开 logo 并缓存一次。
 - **A 股与港股双源机制**：优先使用东方财富（`push2his.eastmoney.com` K 线与 `push2.eastmoney.com` 报价），两台服务器独立限流冷却；当东财拒连、报错或进入冷却期时，OpenBar 自动无缝切换到腾讯行情（`web.ifzq.gtimg.cn` / `ifzq.gtimg.cn` / `qt.gtimg.cn`），保证 K 线、实时轮询、报价和品种信息不断档。东财恢复后自动回切。
+- **国内期货（TqSdk / CTP）**：
+  - 默认走 TqSdk：设置环境变量 `TQ_AUTH_USER` / `TQ_AUTH_PASS`（或 `settings.json` 的 `TqUser` / `TqPass`）。`SHFE:au` 等产品代码映射到主力连续 `KQ.m@SHFE.au`；`SHFE:au2506` 为具体合约。
+  - 可选 CTP：`CnFuturesSource` 设为 `ctp`，并配置 `CTP_FRONT` / `CTP_BROKER` / `CTP_USER` / `CTP_PASSWORD`（SimNow 常用前置 `tcp://180.168.146.187:10211`，Broker `9999`）。默认构建不含 CGO；启用原生行情：`go build -tags ctp`（Linux/macOS 用 [go2ctp](https://github.com/pseudocodes/go2ctp)，Windows 用 [kkqy/ctp-go](https://github.com/kkqy/ctp-go) 版本分支如 `@6.7.9`），并部署 `thostmduserapi_se` 动态库。CTP 无历史 K 线，K 线仍回落到 TqSdk。
 - **配置与缓存位置**：
   - 设置、自选、画线、警报与布局：Windows `%APPDATA%\OpenBar\settings.json`，macOS `~/Library/Application Support/OpenBar/settings.json`。
   - 图标与清单缓存：Windows `%LOCALAPPDATA%\OpenBar`，macOS `~/Library/Caches/OpenBar`。

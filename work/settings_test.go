@@ -165,9 +165,60 @@ func TestChartMenu(t *testing.T) {
 	if a.view.offset != a.home() {
 		t.Fatalf("offset %v after 重置图表", a.view.offset)
 	}
-	choose("设置…")
+	// Right-click on the candles (alert row present), then move away before
+	// choosing 设置… — mirrors Windows, where the pointer leaves the plot
+	// to pick the bottom items and used to break Chosen by index.
+	tt.RightClickAt(400, 300)
+	tt.Frame()
+	tt.Move(50, 50)
+	tt.Frame()
+	if err := tt.ChooseMenuItem("设置…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
 	if !a.dialog {
-		t.Fatal("设置… opened nothing")
+		t.Fatal("设置… opened nothing after pointer left the plot")
+	}
+	if !tt.HasText("确认") {
+		t.Fatal("settings dialog did not draw")
+	}
+	click(t, tt, "取消")
+	tt.RightClickAt(400, 300)
+	tt.Frame()
+	tt.Move(50, 50)
+	tt.Frame()
+	if err := tt.ChooseMenuItem("数据源…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !a.dialog || settingsPages[a.page].label != "数据源" {
+		t.Fatalf("数据源… opened page %q dialog %v", settingsPages[a.page].label, a.dialog)
+	}
+	if !tt.HasText("TqSdk") && !tt.HasText("快期") {
+		t.Fatal("data page did not draw TqSdk fields")
+	}
+}
+
+func TestTqSdkSettingsPersist(t *testing.T) {
+	a := testApp()
+	a.file = filepath.Join(t.TempDir(), "settings.json")
+	tt := newTester(a, true)
+	openSettings(t, tt, "数据源")
+	a.set.TqUser, a.set.TqPass = "demo_user", "demo_pass"
+	click(t, tt, "确认")
+	if a.tq == nil || a.tq.User != "demo_user" || a.tq.Pass != "demo_pass" {
+		t.Fatalf("tq after confirm: %+v", a.tq)
+	}
+	if s := loadSettings(a.file); s.TqUser != "demo_user" || s.TqPass != "demo_pass" {
+		t.Fatalf("saved %+v", s)
+	}
+	openSettings(t, tt, "数据源")
+	a.set.TqUser = "changed"
+	click(t, tt, "取消")
+	if a.set.TqUser != "demo_user" {
+		t.Fatalf("cancel left user %q", a.set.TqUser)
 	}
 }
 

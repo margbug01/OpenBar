@@ -53,6 +53,16 @@ func (a *application) symbolSearch(c *ui.Context, t *ui.Theme, k palette) {
 // size (ivQuick), which hands a stock's code on to the search. None of them is taken from a dialog, from text
 // being typed or from a drawing being drawn, moved or edited.
 func (a *application) navShortcuts(c *ui.Context) {
+	// Settings even while other dialogs are open: Escape / 取消 closes them
+	// first; Ctrl+, (⌘,) always reaches the chart settings, as on macOS's menu.
+	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
+		if a.indList || a.indDialog || a.drawDialog {
+			return
+		}
+		if !a.dialog {
+			a.openSettings()
+		}
+	})
 	if a.modalOpen() {
 		return
 	}

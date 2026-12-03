@@ -110,6 +110,9 @@ func InstrumentOf(id string) (Instrument, bool) {
 	if i := slices.IndexFunc(Futures, func(f Instrument) bool { return f.ID == id }); i >= 0 {
 		return Futures[i], true
 	}
+	if in, ok := cnFutureOf(id); ok {
+		return in, true
+	}
 	if i := slices.IndexFunc(Forex, func(f Instrument) bool { return f.ID == id }); i >= 0 {
 		return Forex[i], true
 	}

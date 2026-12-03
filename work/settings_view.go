@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"candle/lang"
+	"candle/market"
 )
 
 // The settings dialog, after TradingView's: its pages on the left, a page's
@@ -19,6 +20,7 @@ var (
 	statusIcon = svg("<path d='M2.5 4h11M2.5 8h7M2.5 12h11'/>")
 	scaleIcon  = svg("<path d='M2.5 2v11.5H14'/><path d='m5 10 3-3 2 2 3.5-4.5'/>")
 	canvasIcon = svg("<path d='m10.5 2.5 3 3-8 8h-3v-3z'/><path d='m9 4 3 3'/>")
+	dataIcon   = svg("<path d='M3 4.5c0-1.2 2.5-2 5-2s5 .8 5 2-2.5 2-5 2-5-.8-5-2z'/><path d='M3 4.5v3c0 1.2 2.5 2 5 2s5-.8 5-2v-3'/><path d='M3 7.5v3c0 1.2 2.5 2 5 2s5-.8 5-2v-3'/>")
 	aboutIcon  = svg("<circle cx='8' cy='8' r='6'/><path d='M8 7.3v3.9'/><circle cx='8' cy='5.1' r='.5' fill='currentColor'/>")
 )
 
@@ -31,6 +33,7 @@ var settingsPages = []struct {
 	{"状态行", statusIcon, (*application).statusPage},
 	{"坐标", scaleIcon, (*application).scalesPage},
 	{"版面", canvasIcon, (*application).canvasPage},
+	{"数据源", dataIcon, (*application).dataPage},
 	{"关于", aboutIcon, (*application).aboutPage},
 }
 
@@ -53,21 +56,61 @@ func (ch *choice[T]) bind(current T) (p *T, picked T, changed bool) {
 
 func (a *application) openSettings() {
 	a.before, a.editing, a.dialog = a.set.Chart, true, true
+	a.beforeTqUser, a.beforeTqPass = a.set.TqUser, a.set.TqPass
+	a.beforeCnSource = a.set.CnFuturesSource
 	a.langBefore = a.lang.chosen()
+}
+
+// openDataSettings opens the settings on the 数据源 page (TqSdk / CTP).
+func (a *application) openDataSettings() {
+	if a.indList || a.indDialog || a.drawDialog {
+		return
+	}
+	a.openSettings()
+	for i, pg := range settingsPages {
+		if pg.label == "数据源" {
+			a.page = i
+			return
+		}
+	}
 }
 
 // closeSettings keeps the settings, or puts back what they were.
 func (a *application) closeSettings(keep bool) {
 	a.editing, a.dialog = false, false
 	if keep {
+		a.applyDataSettings()
 		a.save()
 	} else {
 		if a.set.Chart.Theme != a.before.Theme {
 			applyTheme(a.before.Theme)
 		}
 		a.set.Chart = a.before
+		a.set.TqUser, a.set.TqPass = a.beforeTqUser, a.beforeTqPass
+		a.set.CnFuturesSource = a.beforeCnSource
 		if a.lang.chosen() != a.langBefore {
 			a.lang.choose(a.langBefore)
+		}
+	}
+}
+
+// applyDataSettings pushes TqSdk / CTP credentials into the live feeds and
+// reloads any open domestic-futures charts so the new login takes effect.
+func (a *application) applyDataSettings() {
+	if a.tq != nil {
+		if a.tq.User != a.set.TqUser || a.tq.Pass != a.set.TqPass {
+			_ = a.tq.Close()
+			a.tq.User, a.tq.Pass = a.set.TqUser, a.set.TqPass
+		}
+	}
+	if a.ctp != nil {
+		_ = a.ctp.Close()
+		a.ctp.Config = a.set.ctpConfig()
+		a.ctp.History = a.tq
+	}
+	for _, cl := range a.cells {
+		if market.IsCnFuture(cl.symbol) {
+			a.on(cl, func() { a.open(cl.symbol, cl.interval) })
 		}
 	}
 }
@@ -381,4 +424,65 @@ func (a *application) canvasPage(c *ui.Context, t *ui.Theme, k palette) {
 	margin("顶部", &st.TopMargin, 40, "%")
 	margin("底部", &st.BottomMargin, 60, "%")
 	margin("右侧", &st.RightBars, 200, "根K线")
+}
+
+func (a *application) dataPage(c *ui.Context, t *ui.Theme, k palette) {
+	section(c, t, "国内期货")
+	ui.Text(c, lang.T("品种写法如 SHFE:au、DCE:i、CFFEX:IF；具体合约如 SHFE:au2506。用下方快期账号经 TqSdk 取 K 线与报价。")).
+		FontSize(12).TextColor(t.TextMuted).Padding(0, 0, 8, 0)
+
+	section(c, t, "TqSdk 快期账号")
+	row(c, "用户名", func() {
+		ui.TextInput(c.Key("tq-user"), &a.set.TqUser).Width(280).Height(32).FontSize(13).
+			Background(k.field).AutoFocus().Placeholder(lang.T("快期用户名")).Label(lang.T("TqSdk 用户名"))
+	})
+	row(c, "密码", func() {
+		ui.TextInput(c.Key("tq-pass"), &a.set.TqPass).Password().Width(280).Height(32).FontSize(13).
+			Background(k.field).Placeholder(lang.T("快期密码")).Label(lang.T("TqSdk 密码"))
+	})
+	hint := lang.T("填写后点右下角确认保存。也可改用环境变量 TQ_AUTH_USER / TQ_AUTH_PASS。")
+	if market.IsTqAuthConfigured(a.set.TqUser, a.set.TqPass) {
+		hint = lang.T("已填写账号。点确认后会保存，并对正在看的国内期货图重新拉数。")
+	}
+	ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Padding(8, 0, 12, 0)
+
+	section(c, t, "行情通道")
+	// Buttons instead of a Select: Select popups inside the settings dialog
+	// often look like "no reaction" on Windows (clipped / behind the modal).
+	useCTP := a.set.CnFuturesSource == "ctp"
+	row(c, "当前", func() {
+		tq := sourceChip(c, t, k, "src-tqsdk", "TqSdk（天勤）", !useCTP)
+		ctp := sourceChip(c, t, k, "src-ctp", "CTP 行情", useCTP)
+		if !market.CTPEnabled() {
+			ctp.Opacity(0.45).Tooltip(lang.T("需用 go build -tags ctp 编译后才能选用"))
+		}
+		if tq.Clicked() {
+			a.set.CnFuturesSource = ""
+		}
+		if ctp.Clicked() && market.CTPEnabled() {
+			a.set.CnFuturesSource = "ctp"
+		}
+	})
+	ui.Text(c, lang.T("默认 TqSdk。CTP 仅实时 Tick，无历史 K 线；K 线仍走 TqSdk。")).
+		FontSize(12).TextColor(t.TextMuted).Padding(4, 0, 0, 0)
+}
+
+func sourceChip(c *ui.Context, t *ui.Theme, k palette, key, label string, on bool) ui.Element {
+	label = lang.T(label)
+	b := ui.ButtonBase(c.Key(key)).Height(32).PaddingX(14).Radius(6).Cursor(ui.CursorPointer).Label(label)
+	switch {
+	case on:
+		b.Background(k.chosen).Border(1, k.accent)
+	case b.Hovered():
+		b.Background(k.hover).Border(1, k.line)
+	default:
+		b.Background(k.field).Border(1, k.line)
+	}
+	col := t.Text
+	if on {
+		col = k.accent
+	}
+	return b.Children(func() {
+		ui.Text(c, label).FontSize(13).FontWeight(map[bool]int{true: 600, false: 400}[on]).TextColor(col).SingleLine()
+	})
 }

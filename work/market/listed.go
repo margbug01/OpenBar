@@ -153,7 +153,7 @@ func IsEastmoney(id string) bool {
 
 // IsListed is whether a market is one of an exchange's, a future, a stock
 // or an index, rather than Binance's.
-func IsListed(id string) bool { return IsYahoo(id) || IsEastmoney(id) }
+func IsListed(id string) bool { return IsYahoo(id) || IsEastmoney(id) || IsCnFuture(id) }
 
 // session is when a market trades on a day, from its open: the morning's and
 // the afternoon's, as times of day on its exchange's clock.
@@ -163,6 +163,9 @@ type session struct{ open, close time.Duration }
 // 11:30 to 13:00, Hong Kong's from 12:00; a currency pair trades the whole
 // day.
 func (in Instrument) sessions() []session {
+	if s := cnFutureSessions(in); s != nil {
+		return s
+	}
 	switch {
 	case in.FX:
 		return []session{{0, 24 * time.Hour}}

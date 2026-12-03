@@ -450,6 +450,10 @@ func (a *application) chart(c *ui.Context, t *ui.Theme, k palette) {
 	}
 	cl := a.cell // the handlers run once the frame is built
 	// The price right-clicked, for an alert there; NaN off the candles.
+	// Kept across the Chosen rebuild: by then the pointer has usually left
+	// the plot to pick an item at the bottom of the menu, and dropping the
+	// "添加警报" row would shift every later item's index (MenuItem.Chosen
+	// matches by index+label unless ID is set).
 	menuPrice := math.NaN()
 	if over && hx >= 0 && hx < a.plotW && hy >= 0 && hy < a.plotH && a.shown.hi > a.shown.lo {
 		menuPrice = a.roundPrice(a.symbol, a.shown.at(hy, a.axis))
@@ -465,7 +469,17 @@ func (a *application) chart(c *ui.Context, t *ui.Theme, k palette) {
 				return took
 			})
 		}).
-		ContextMenu(func(m *ui.Menu) { a.on(cl, func() { a.chartMenu(m, menuPrice) }) }).
+		ContextMenu(func(m *ui.Menu) {
+			a.on(cl, func() {
+				price := menuPrice
+				if !math.IsNaN(menuPrice) {
+					a.ctxMenuPrice = menuPrice
+				} else {
+					price = a.ctxMenuPrice
+				}
+				a.chartMenu(m, price)
+			})
+		}).
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			a.on(cl, func() { a.drawChart(p, r, k, hx, hy, over) })
 			if dot {
@@ -610,57 +624,79 @@ func cornerButton(c *ui.Context, k palette, text, tip string, on bool) ui.Elemen
 }
 
 // chartMenu is the chart's right-click menu; price is where it was
-// right-clicked on the candles, NaN elsewhere.
+// right-clicked on the candles, NaN elsewhere. Items after optional rows
+// use ID so Chosen still matches when the pointer has left the plot and
+// the alert/maximize rows are gone from this rebuild.
 func (a *application) chartMenu(m *ui.Menu, price float64) {
 	st := &a.set.Chart
-	if m.Item(lang.T("重置图表")).Chosen() {
+	chose := false
+	if m.Item(lang.T("重置图表")).ID("reset-chart").Chosen() {
 		a.resetView()
+		chose = true
 	}
-	if !math.IsNaN(price) && m.Item(lang.F("在 %s 添加警报…", a.commaPrice(a.symbol, price))).Chosen() {
+	if !math.IsNaN(price) && m.Item(lang.F("在 %s 添加警报…", a.commaPrice(a.symbol, price))).ID("add-alert").Chosen() {
 		a.openAlerts(price)
+		chose = true
 	}
 	if a.shownCells() > 1 {
-		label := "最大化这个图表"
+		label, id := "最大化这个图表", "maximize-chart"
 		if a.maxed >= 0 {
-			label = "还原布局"
+			label, id = "还原布局", "restore-layout"
 		}
-		if m.Item(lang.T(label)).Chosen() {
+		if m.Item(lang.T(label)).ID(id).Chosen() {
 			a.maximize(slices.Index(a.cells, a.cell))
+			chose = true
 		}
 	}
 	m.Separator()
-	if m.Item(lang.T("自动缩放价格")).Checked(!a.scale.manual).Chosen() {
+	if m.Item(lang.T("自动缩放价格")).ID("auto-scale").Checked(!a.scale.manual).Chosen() {
 		if a.scale.manual {
 			a.scale = prices{}
 		} else {
 			a.manualScale()
 		}
+		chose = true
 	}
 	for _, o := range scaleModes {
-		if m.Item(lang.F("%s坐标", lang.T(o.label))).Checked(st.Scale == o.key).Chosen() {
+		if m.Item(lang.F("%s坐标", lang.T(o.label))).ID("scale-"+o.key).Checked(st.Scale == o.key).Chosen() {
 			st.Scale = o.key
 			a.save()
+			chose = true
 		}
 	}
 	m.Separator()
-	if m.Item(lang.T("撤销画线")).Shortcut(ui.Cmd, ui.KeyZ).Disabled(len(a.undo) == 0).Chosen() {
+	if m.Item(lang.T("撤销画线")).ID("undo-draw").Shortcut(ui.Cmd, ui.KeyZ).Disabled(len(a.undo) == 0).Chosen() {
 		a.undoDrawings()
+		chose = true
 	}
-	if m.Item(lang.T("重做画线")).Shortcut(redoMods, redoKey).Disabled(len(a.redo) == 0).Chosen() {
+	if m.Item(lang.T("重做画线")).ID("redo-draw").Shortcut(redoMods, redoKey).Disabled(len(a.redo) == 0).Chosen() {
 		a.redoDrawings()
+		chose = true
 	}
-	if m.Item(lang.T("隐藏画线")).Checked(a.hide).Chosen() {
+	if m.Item(lang.T("隐藏画线")).ID("hide-draw").Checked(a.hide).Chosen() {
 		a.hide, a.sel, a.creating = !a.hide, 0, nil
+		chose = true
 	}
-	if n := len(a.set.Drawings[a.symbol]); n > 0 && m.Item(lang.F("删除全部画线（%d）", n)).Chosen() {
+	if n := len(a.set.Drawings[a.symbol]); n > 0 && m.Item(lang.F("删除全部画线（%d）", n)).ID("clear-draw").Chosen() {
 		a.clearDrawings()
+		chose = true
 	}
-	if m.Item(lang.T("对象树…")).Chosen() {
-		a.openTree()
+	if m.Item(lang.T("对象树…")).ID("object-tree").Chosen() {
+		a.later = append(a.later, a.openTree)
+		chose = true
 	}
 	m.Separator()
-	if m.Item(lang.T("设置…")).Chosen() {
-		a.openSettings()
+	// Open via later so settingsDialog (built earlier this frame) shows next.
+	if m.Item(lang.T("设置…")).ID("settings").Chosen() {
+		a.later = append(a.later, a.openSettings)
+		chose = true
+	}
+	if m.Item(lang.T("数据源…")).ID("data-source").Chosen() {
+		a.later = append(a.later, a.openDataSettings)
+		chose = true
+	}
+	if chose {
+		a.ctxMenuPrice = math.NaN()
 	}
 }
 
