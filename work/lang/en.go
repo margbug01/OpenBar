@@ -1062,6 +1062,22 @@ var en = map[string]string{
 	"存下布局、每个图表的品种、周期和指标，以后一点就回来。": "Save the layout with each chart's symbol, interval and indicators, and bring it back in one click.",
 	"打开布局 %s": "Open layout %s",
 	"删除布局 %s": "Delete layout %s",
+
+	// The chart area's tabs.
+	"标签 %d":   "Tab %d",
+	"标签页":     "Tabs",
+	"新建标签":    "New tab",
+	"新标签页":    "New tab",
+	"显示标签 %s": "Show tab %s",
+	"关闭标签 %s": "Close tab %s",
+	"点击换品种":   "Click for another market",
+	"全新图表":    "New chart",
+	"快速创建，沿用当前标签的布局":             "Quick: keep this tab's layout",
+	"快速创建：沿用当前标签的布局和图表":          "Quick: this tab's layout and charts",
+	"用保存的布局新建":                   "New from a saved layout",
+	"还没有保存的布局，在布局菜单里存一个":         "No saved layouts yet: keep one from the layout menu",
+	"用布局 %s 新建":                  "New tab from layout %s",
+	"加一个与当前标签同一套布局的标签":           "Add a tab with this tab's layout",
 	"设置没存上，正在重试；现在关掉会丢掉刚才的改动：%s": "Couldn't save the settings, retrying. Quitting now loses the latest changes: %s",
 
 	// The high and low beside their bars.
