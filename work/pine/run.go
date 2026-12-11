@@ -280,6 +280,8 @@ type Machine struct {
 	savedStrat *strategyState  // and strat
 	savedAt    int             // that bar
 	lastFrom   int             // actual start bar of the last Run, for tests
+	prefix     barPrefix       // the bars it ran on, to tell a new tick from a new history
+	lastTime   int64           // the newest bar's time then
 	secs       map[int]*secRun // request.security's longer bars and values, by call
 	parent     *Machine        // the script's, for request.security's expression: what it reads of it
 }
@@ -328,12 +330,55 @@ func (m *Machine) loop(n int) {
 	}
 }
 
+// samePrefix is whether bars still begin with the ones m ran on, so that only
+// its newest bar needs running again.
+func (m *Machine) samePrefix(bars []market.Bar, env Env) bool {
+	if m.n < 2 || len(bars) < m.n || bars[m.n-1].T != m.lastTime {
+		return false
+	}
+	if m.env.Ticker != env.Ticker || m.env.IntervalMs != env.IntervalMs ||
+		m.env.Period != env.Period || m.env.Loc != env.Loc ||
+		math.Float64bits(m.env.Tick) != math.Float64bits(env.Tick) {
+		return false
+	}
+	return m.prefix.matches(bars[:m.n-1])
+}
+
+// setInputs is m's inputs from the script's defaults and in, and whether they
+// are the ones it ran on last.
+func (m *Machine) setInputs(s *Script, in []float64) bool {
+	want := s.fitInputs(in)
+	same := len(m.inputs) == len(want)
+	for j := range want {
+		if j < len(m.inputs) && math.Float64bits(m.inputs[j]) != math.Float64bits(want[j]) {
+			same = false
+		}
+	}
+	m.inputs = want
+	return same
+}
+
 // Run works the script out on bars with the inputs given, from bar from on:
 // the bars before it must be those m ran on last. A nil machine, or one of
 // another script, starts again from the first bar.
 func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, env Env) (out *Machine) {
+	if env.Loc == nil {
+		env.Loc = time.UTC
+	}
 	if m == nil || m.s != s || m.Err != nil || from < 0 || from > m.n {
 		m, from = &Machine{s: s}, 0
+	}
+	sameInputs := m.setInputs(s, inputs)
+	// A chart that starts the run over although its history has not changed
+	// still needs only its newest bar run again.
+	if from == 0 && sameInputs && m.samePrefix(bars, env) {
+		from = m.n - 1
+	}
+	if from == m.n && from > 0 {
+		from--
+	}
+	if from > 0 && (len(bars) < m.n || from > len(bars)-1 || bars[m.n-1].T != m.lastTime) {
+		from = 0
 	}
 	m.deadline = time.Now().Add(runBudget)
 	if m.rand == nil || from == 0 {
@@ -390,10 +435,11 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 	m.lastFrom = from
 	out = m
 	n := len(bars)
-	m.bars, m.env, m.inputs, m.n = bars, env, s.fitInputs(inputs), n
-	if env.Loc == nil {
-		m.env.Loc = time.UTC
+	m.bars, m.env, m.n = bars, env, n
+	if n > 0 {
+		m.lastTime = bars[n-1].T
 	}
+	m.prefix.remember(bars[:max(0, n-1)], from)
 	if from == 0 {
 		m.str = make([]string, s.nstr)
 		m.secs = nil
