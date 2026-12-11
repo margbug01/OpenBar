@@ -87,8 +87,12 @@ func (m *Machine) newMatrix(rows, cols int, init float64) float64 {
 }
 
 func (m *Machine) mat(id float64) *matrixV {
+	if math.IsNaN(id) {
+		m.runErr("矩阵是 na")
+	}
+	m.arrs.changing(int(id), arrMat)
 	v, ok := m.arrs.mats[int(id)]
-	if math.IsNaN(id) || !ok {
+	if !ok {
 		m.runErr("矩阵是 na")
 	}
 	return v
@@ -114,8 +118,12 @@ func (m *Machine) newMap(keyKind, valKind string) float64 {
 }
 
 func (m *Machine) mp(id float64) *mapV {
+	if math.IsNaN(id) {
+		m.runErr("map 是 na")
+	}
+	m.arrs.changing(int(id), arrMap)
 	v, ok := m.arrs.maps[int(id)]
-	if math.IsNaN(id) || !ok {
+	if !ok {
 		m.runErr("map 是 na")
 	}
 	return v

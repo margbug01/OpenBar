@@ -249,12 +249,17 @@ func (c *compiler) assignField(st *assignS, head, path string, sc *scope) (func(
 		add := st.op == "+="
 		return func(m *Machine) {
 			s := v.s(m)
-			if o, ok := m.obj.udts.get(id(m)); ok {
-				if add {
-					s = o.strs[f.at] + s
-				}
-				o.strs[f.at] = s
+			k := int(id(m))
+			if _, ok := m.obj.udts.get(id(m)); !ok {
+				return
 			}
+			m.obj.udts.changing(k)
+			o := m.obj.udts.byID[k]
+			if add {
+				s = o.strs[f.at] + s
+			}
+			o.strs[f.at] = s
+			m.obj.udts.byID[k] = o
 		}, nil
 	}
 	if f.arr && st.op != ":=" {
@@ -263,12 +268,17 @@ func (c *compiler) assignField(st *assignS, head, path string, sc *scope) (func(
 	op := arith(st.op[:1])
 	return func(m *Machine) {
 		x := v.f(m)
-		if o, ok := m.obj.udts.get(id(m)); ok {
-			if op != nil {
-				x = op(o.nums[f.at], x)
-			}
-			o.nums[f.at] = x
+		k := int(id(m))
+		if _, ok := m.obj.udts.get(id(m)); !ok {
+			return
 		}
+		m.obj.udts.changing(k)
+		o := m.obj.udts.byID[k]
+		if op != nil {
+			x = op(o.nums[f.at], x)
+		}
+		o.nums[f.at] = x
+		m.obj.udts.byID[k] = o
 	}, nil
 }
 

@@ -275,15 +275,14 @@ type Machine struct {
 	arrs       arrays // by id
 	obj        objects
 	rand       *rand.Rand      // math.random's, seeded the same on every run from the first bar
-	saved      arrays          // arrs as the newest bar began, to run it again from
-	savedOb    objects         // and obj
-	savedStrat *strategyState  // and strat
-	savedAt    int             // that bar
-	lastFrom   int             // actual start bar of the last Run, for tests
-	prefix     barPrefix       // the bars it ran on, to tell a new tick from a new history
-	lastTime   int64           // the newest bar's time then
-	secs       map[int]*secRun // request.security's longer bars and values, by call
-	parent     *Machine        // the script's, for request.security's expression: what it reads of it
+	savedStrat    *strategyState // strat as the newest bar began, to run it again from
+	savedAt       int            // that bar
+	savedObjectID int            // object ids then: the newest bar's go on a rollback
+	lastFrom      int            // actual start bar of the last Run, for tests
+	prefix        barPrefix      // the bars it ran on, to tell a new tick from a new history
+	lastTime      int64          // the newest bar's time then
+	secs          map[int]*secRun // request.security's longer bars and values, by call
+	parent        *Machine        // the script's, for request.security's expression: what it reads of it
 }
 
 // Shows is whether item key shows in where (DisplayPane, DisplayStatusLine,
@@ -385,16 +384,16 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 		m.rand = rand.New(rand.NewSource(1))
 	}
 	// Arrays, objects, and strategy state change in place: the newest bar
-	// runs again from them as they were saved when it began.
+	// runs again from how they were when it began.
 	keepAO := s.arrays || s.objects
 	keeps := keepAO || s.IsStrategy
 	if keeps && from > 0 {
-		ok := from == m.savedAt &&
-			(!keepAO || m.saved.byID != nil) &&
-			(!s.IsStrategy || m.savedStrat != nil)
+		ok := from == m.savedAt && (!s.IsStrategy || m.savedStrat != nil)
 		if ok {
 			if keepAO {
-				m.arrs, m.obj = m.saved.clone(), m.savedOb.clone()
+				m.arrs.checkpoint(true)
+				m.obj.checkpoint(true)
+				m.obj.next = m.savedObjectID
 			}
 			if s.IsStrategy {
 				m.strat = m.savedStrat.clone()
@@ -405,7 +404,7 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 	}
 	if from == 0 {
 		m.arrs, m.obj = arrays{byID: map[int][]float64{}}, objects{}
-		m.saved, m.savedOb, m.savedStrat, m.savedAt = arrays{}, objects{}, nil, -1
+		m.savedStrat, m.savedAt, m.savedObjectID = nil, -1, 0
 		m.Strategy = nil
 		m.AlertCalls, m.Logs = nil, nil
 		if m.strat != nil {
@@ -519,13 +518,19 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 			}
 		}
 		m.jump = 0
-		if keeps && i == n-1 && (i != m.savedAt || (keepAO && m.saved.byID == nil) || (m.strat != nil && m.savedStrat == nil)) {
-			m.savedAt = i
-			if keepAO {
-				m.saved, m.savedOb = m.arrs.clone(), m.obj.clone()
+		// Every run of the newest bar records what it changes, so the next
+		// one can roll it back whether it starts here or from before.
+		if keeps && i == n-1 {
+			if i != m.savedAt || (m.strat != nil && m.savedStrat == nil) {
+				m.savedAt = i
+				if m.strat != nil {
+					m.savedStrat = m.strat.clone()
+				}
 			}
-			if m.strat != nil {
-				m.savedStrat = m.strat.clone()
+			if keepAO {
+				m.arrs.checkpoint(false)
+				m.obj.checkpoint(false)
+				m.savedObjectID = m.obj.next
 			}
 		}
 		if m.strat != nil {

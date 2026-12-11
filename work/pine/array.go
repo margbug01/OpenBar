@@ -1,7 +1,6 @@
 package pine
 
 import (
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -20,31 +19,117 @@ type arrays struct {
 	maps map[int]*mapV     // maps, by the same ids
 	refs map[int]bool      // those of chart.points or objects of the script's own types, which live while they do
 	next int
+
+	recording bool         // what a bar changed is noted, to run it again from how it began
+	cutoff    int          // ids above this were made by that bar
+	before    []arrayPrior // the first value the bar's writes replaced
 }
 
-func (a arrays) clone() arrays {
-	out := arrays{byID: make(map[int][]float64, len(a.byID)), strs: make(map[int][]string, len(a.strs)),
-		mats: make(map[int]*matrixV, len(a.mats)), maps: make(map[int]*mapV, len(a.maps)),
-		refs: maps.Clone(a.refs), next: a.next}
-	for id, v := range a.byID {
-		out.byID[id] = slices.Clone(v)
+// The kinds of thing an array id holds, for the journal.
+const (
+	arrNums = iota
+	arrStrs
+	arrMat
+	arrMap
+)
+
+type arrayPrior struct {
+	id     int
+	kind   int
+	values []float64
+	strs   []string
+	mat    *matrixV
+	mp     *mapV
+	refs   bool
+	exists bool
+}
+
+// checkpoint rolls back what was changed since the last one when restore is
+// set, and starts recording again either way.
+func (a *arrays) checkpoint(restore bool) {
+	if restore {
+		for id := a.cutoff + 1; id <= a.next; id++ {
+			delete(a.byID, id)
+			delete(a.strs, id)
+			delete(a.mats, id)
+			delete(a.maps, id)
+			delete(a.refs, id)
+		}
+		for i := len(a.before) - 1; i >= 0; i-- {
+			p := a.before[i]
+			switch p.kind {
+			case arrStrs:
+				if p.exists {
+					a.strs[p.id] = p.strs
+				} else {
+					delete(a.strs, p.id)
+				}
+			case arrMat:
+				if p.exists {
+					a.mats[p.id] = p.mat
+				} else {
+					delete(a.mats, p.id)
+				}
+			case arrMap:
+				if p.exists {
+					a.maps[p.id] = p.mp
+				} else {
+					delete(a.maps, p.id)
+				}
+			default:
+				if p.exists {
+					a.byID[p.id] = p.values
+				} else {
+					delete(a.byID, p.id)
+				}
+			}
+			if p.refs {
+				a.refs[p.id] = true
+			}
+		}
+		a.next = a.cutoff
 	}
-	for id, v := range a.strs {
-		out.strs[id] = slices.Clone(v)
+	clear(a.before)
+	a.before = a.before[:0]
+	a.cutoff = a.next
+	a.recording = !restore
+}
+
+// changing is what id holds before the bar's first write to it: what is
+// written from then on is a copy, so the value kept is the one it began with.
+func (a *arrays) changing(id, kind int) {
+	if !a.recording || id > a.cutoff {
+		return
 	}
-	for id, v := range a.mats {
-		c := *v
-		c.data = slices.Clone(v.data)
-		out.mats[id] = &c
+	for i := range a.before {
+		if a.before[i].id == id && a.before[i].kind == kind {
+			return
+		}
 	}
-	for id, v := range a.maps {
-		c := *v
-		c.keys = slices.Clone(v.keys)
-		c.vals = slices.Clone(v.vals)
-		c.svals = slices.Clone(v.svals)
-		out.maps[id] = &c
+	p := arrayPrior{id: id, kind: kind, refs: a.refs[id]}
+	switch kind {
+	case arrStrs:
+		if v, ok := a.strs[id]; ok {
+			a.strs[id] = slices.Clone(v)
+			p.strs, p.exists = v, true
+		}
+	case arrMat:
+		if v, ok := a.mats[id]; ok {
+			a.mats[id] = v.clone()
+			p.mat, p.exists = v, true
+		}
+	case arrMap:
+		if v, ok := a.maps[id]; ok {
+			a.maps[id] = v.clone()
+			p.mp, p.exists = v, true
+		}
+	default:
+		if v, ok := a.byID[id]; ok {
+			a.byID[id] = slices.Clone(v)
+			p.values, p.exists = v, true
+		}
 	}
-	return out
+	a.before = append(a.before, p)
 }
 
 // maxArray is Pine's limit on an array's size.
@@ -83,8 +168,12 @@ func (m *Machine) newSArray(v []string) float64 {
 
 // sarr is the array of text id holds.
 func (m *Machine) sarr(id float64) []string {
+	if math.IsNaN(id) {
+		m.runErr("数组是 na")
+	}
+	m.arrs.changing(int(id), arrStrs)
 	v, ok := m.arrs.strs[int(id)]
-	if math.IsNaN(id) || !ok {
+	if !ok {
 		m.runErr("数组是 na")
 	}
 	return v
@@ -98,12 +187,17 @@ func storeS(m *Machine, id float64, a []string) {
 	if m.arrs.strs == nil {
 		m.arrs.strs = map[int][]string{}
 	}
+	m.arrs.changing(int(id), arrStrs)
 	m.arrs.strs[int(id)] = a
 }
 
 func (m *Machine) array(id float64) []float64 {
+	if math.IsNaN(id) {
+		m.runErr("数组是 na")
+	}
+	m.arrs.changing(int(id), arrNums)
 	v, ok := m.arrs.byID[int(id)]
-	if math.IsNaN(id) || !ok {
+	if !ok {
 		m.runErr("数组是 na")
 	}
 	return v
@@ -139,6 +233,7 @@ func store(m *Machine, id float64, a []float64) {
 	if len(a) > maxArray {
 		m.runErr("数组最多 %d 个元素", maxArray)
 	}
+	m.arrs.changing(int(id), arrNums)
 	m.arrs.byID[int(id)] = a
 }
 

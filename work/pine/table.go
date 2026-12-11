@@ -90,16 +90,6 @@ func (g TableMerge) overlaps(h TableMerge) bool {
 // Tables are those the script left, the oldest first.
 func (m *Machine) Tables() []Table { return m.obj.tables.list() }
 
-// cloneTables is k with each table's cells its own, as they change in place.
-func cloneTables(k kept[Table]) kept[Table] {
-	out := k.clone()
-	for id, t := range out.byID {
-		t.Cells, t.Merges = slices.Clone(t.Cells), slices.Clone(t.Merges)
-		out.byID[id] = t
-	}
-	return out
-}
-
 func init() {
 	tables := func(m *Machine) *kept[Table] { return &m.obj.tables }
 	objMethods[objTable]["new"] = objMethod{

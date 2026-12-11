@@ -1,7 +1,6 @@
 package pine
 
 import (
-	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -143,14 +142,66 @@ type Box struct {
 // point is a chart.point: a bar, by its index or its time, and a price.
 type point struct{ index, time, price float64 }
 
-// kept are the objects of a kind by id, and the ids by age.
+// kept are the objects of a kind by id, and the ids by age. What a bar
+// changes is kept in before, so that the bar runs again from how it began.
 type kept[T any] struct {
-	byID  map[int]T
-	order []int
+	byID         map[int]T
+	order        []int
+	recording    bool
+	before       map[int]prior[T]
+	oldOrder     []int
+	orderChanged bool
+	cloneValue   func(T) T
 }
 
-func (k kept[T]) clone() kept[T] {
-	return kept[T]{byID: maps.Clone(k.byID), order: slices.Clone(k.order)}
+type prior[T any] struct {
+	value  T
+	exists bool
+}
+
+// checkpoint rolls back what was changed since the last one when restore is
+// set, and starts recording again either way.
+func (k *kept[T]) checkpoint(restore bool) {
+	if restore {
+		for id, p := range k.before {
+			if p.exists {
+				k.byID[id] = p.value
+			} else {
+				delete(k.byID, id)
+			}
+		}
+		if k.orderChanged {
+			k.order = append(k.order[:0], k.oldOrder...)
+		}
+	}
+	clear(k.before)
+	k.orderChanged = false
+	k.recording = !restore
+}
+
+// changing is what id holds before the write coming, the first write only.
+func (k *kept[T]) changing(id int) {
+	if !k.recording {
+		return
+	}
+	if _, ok := k.before[id]; ok {
+		return
+	}
+	if k.before == nil {
+		k.before = make(map[int]prior[T])
+	}
+	v, ok := k.byID[id]
+	if ok && k.cloneValue != nil {
+		k.byID[id] = k.cloneValue(v)
+	}
+	k.before[id] = prior[T]{v, ok}
+}
+
+func (k *kept[T]) changingOrder() {
+	if k.recording && !k.orderChanged {
+		k.oldOrder = append(k.oldOrder[:0], k.order...)
+		k.orderChanged = true
+	}
 }
 
 // add keeps v as id, the oldest going past keep; keep 0 keeps no order,
@@ -159,16 +210,19 @@ func (k *kept[T]) add(id int, v T, keep int) {
 	if k.byID == nil {
 		k.byID = map[int]T{}
 	}
+	k.changing(id)
 	k.byID[id] = v
 	if keep == 0 {
 		return
 	}
+	k.changingOrder()
 	k.order = append(k.order, id)
 	if len(k.order) > keep {
 		for _, old := range k.order[:len(k.order)-keep] {
+			k.changing(old)
 			delete(k.byID, old)
 		}
-		k.order = slices.Clone(k.order[len(k.order)-keep:])
+		k.order = slices.Delete(k.order, 0, len(k.order)-keep)
 	}
 }
 
@@ -182,8 +236,17 @@ func (k kept[T]) get(id float64) (T, bool) {
 	return v, ok
 }
 
+func (k *kept[T]) editable(id float64) (T, bool) {
+	v, ok := k.get(id)
+	if ok && k.recording {
+		k.changing(int(id))
+		v = k.byID[int(id)]
+	}
+	return v, ok
+}
+
 func (k *kept[T]) set(id float64, f func(*T)) {
-	if v, ok := k.get(id); ok {
+	if v, ok := k.editable(id); ok {
 		f(&v)
 		k.byID[int(id)] = v
 	}
@@ -192,8 +255,10 @@ func (k *kept[T]) set(id float64, f func(*T)) {
 func (k *kept[T]) del(id float64) {
 	if _, ok := k.get(id); ok {
 		i := int(id)
+		k.changing(i)
+		k.changingOrder()
 		delete(k.byID, i)
-		k.order = slices.DeleteFunc(slices.Clone(k.order), func(o int) bool { return o == i })
+		k.order = slices.DeleteFunc(k.order, func(o int) bool { return o == i })
 	}
 }
 
@@ -217,14 +282,29 @@ type objects struct {
 	udts      kept[inst]
 }
 
-func (o objects) clone() objects {
-	udts := o.udts.clone()
-	for id, v := range udts.byID { // their fields change in place
-		v.nums, v.strs = slices.Clone(v.nums), slices.Clone(v.strs)
-		udts.byID[id] = v
-	}
-	return objects{next: o.next, labels: o.labels.clone(), lines: o.lines.clone(), boxes: o.boxes.clone(), fills: o.fills.clone(),
-		polylines: o.polylines.clone(), tables: cloneTables(o.tables), points: o.points.clone(), udts: udts}
+func (o *objects) checkpoint(restore bool) {
+	o.labels.checkpoint(restore)
+	o.lines.checkpoint(restore)
+	o.boxes.checkpoint(restore)
+	o.fills.checkpoint(restore)
+	o.polylines.checkpoint(restore)
+	o.points.checkpoint(restore)
+	o.tables.cloneValue = cloneTable
+	o.tables.checkpoint(restore)
+	o.udts.cloneValue = cloneInst
+	o.udts.checkpoint(restore)
+}
+
+// cloneTable is a table whose cells and merges no bar can change behind it.
+func cloneTable(t Table) Table {
+	t.Cells, t.Merges = slices.Clone(t.Cells), slices.Clone(t.Merges)
+	return t
+}
+
+// cloneInst is a user type object whose fields no bar can change behind it.
+func cloneInst(v inst) inst {
+	v.nums, v.strs = slices.Clone(v.nums), slices.Clone(v.strs)
+	return v
 }
 
 func (m *Machine) newID() int {
@@ -332,32 +412,38 @@ func (m *Machine) sweep() {
 	}
 	for id := range m.arrs.byID {
 		if !r.arrs[id] {
+			m.arrs.changing(id, arrNums)
 			delete(m.arrs.byID, id)
 			delete(m.arrs.refs, id)
 		}
 	}
 	for id := range m.arrs.strs {
 		if !r.arrs[id] {
+			m.arrs.changing(id, arrStrs)
 			delete(m.arrs.strs, id)
 		}
 	}
 	for id := range m.arrs.mats {
 		if _, ok := r.arrs[id]; !ok {
+			m.arrs.changing(id, arrMat)
 			delete(m.arrs.mats, id)
 		}
 	}
 	for id := range m.arrs.maps {
 		if _, ok := r.arrs[id]; !ok {
+			m.arrs.changing(id, arrMap)
 			delete(m.arrs.maps, id)
 		}
 	}
 	for id := range m.obj.points.byID {
 		if !r.objs[id] {
+			m.obj.points.changing(id)
 			delete(m.obj.points.byID, id)
 		}
 	}
 	for id := range m.obj.udts.byID {
 		if !r.objs[id] {
+			m.obj.udts.changing(id)
 			delete(m.obj.udts.byID, id)
 		}
 	}
