@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"candle/lang"
 	"candle/market"
 )
 
@@ -30,16 +29,12 @@ type secCall struct {
 
 // secRun is a secCall worked out on the bars of a run.
 type secRun struct {
-	of         []int // by chart bar, the longer bar it is in
-	sub        *Machine
-	long       []market.Bar
-	prior      market.Bar // partial aggregate before the last chart bar joined it
-	joined     bool
-	generation uint64
-	n          int
-	lastTime   int64
-	tf         string
-	sym        string
+	of     []int       // by chart bar, the longer bar it is in
+	vals   [][]float64 // by value, by longer bar
+	n      int
+	newest market.Bar
+	tf     string
+	sym    string
 }
 
 var secParams = []string{"symbol", "timeframe", "expression", "gaps", "lookahead", "ignore_invalid_symbol", "currency", "calc_bars_count"}
@@ -66,8 +61,11 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 	if err != nil {
 		return cx{}, err
 	}
-	if symV.k != kStr || symV.konst && symV.ks != "" && !strings.HasPrefix(symV.ks, "__ha__:") {
-		return cx{}, errAt(sym.at(), "OpenBar 拿不到别的品种的数据（request.security 只支持 syminfo.tickerid）")
+	if symV.k != kStr {
+		return cx{}, errAt(sym.at(), "request.security 的品种要是文字")
+	}
+	if symV.konst && symV.ks != "" && !strings.HasPrefix(symV.ks, "__ha__:") {
+		c.warn(sym.at(), "OpenBar 拿不到品种 %s 的数据，将用当前图表的数据代替", symV.ks)
 	}
 	tfv, err := c.expr(tfX, sc)
 	if err != nil {
@@ -96,9 +94,6 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 			}
 			if v.k == kFloat {
 				*p.fn = func(m *Machine) bool { return truth(v.f(m)) }
-				if p.name == "lookahead" && (!v.konst || truth(v.kv)) {
-					c.s.securityLookahead = true
-				}
 			}
 		}
 	}
@@ -131,13 +126,13 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 	}
 	switch v.k {
 	case kFloat:
-		slot := cc.slot(seriesBuffer, false)
+		slot := cc.newBuf(false)
 		call.slots = []int{slot}
 		sub.run = append(cc.preRun, func(m *Machine) { m.buf[slot][m.i] = v.f(m) })
 	case kTuple:
 		slots := make([]int, v.n)
 		for j := range slots {
-			slots[j] = cc.slot(seriesBuffer, false)
+			slots[j] = cc.newBuf(false)
 		}
 		call.slots = slots
 		sub.run = append(cc.preRun, func(m *Machine) {
@@ -152,10 +147,6 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 	for _, w := range sub.Warnings {
 		c.s.Warnings = append(c.s.Warnings, w)
 	}
-	c.s.wallClock = c.s.wallClock || sub.wallClock
-	c.s.globalTail = c.s.globalTail || sub.globalTail
-	c.s.lastHistory = c.s.lastHistory || sub.lastHistory
-	c.s.securityLookahead = c.s.securityLookahead || sub.securityLookahead
 	call.sub = sub
 	if v.k == kFloat {
 		out := numX(func(m *Machine) float64 { return m.secValue(call, 0) })
@@ -208,7 +199,7 @@ func (c *compiler) outerName(t token) (cx, bool, error) {
 		if v.k == kStr {
 			return cx{k: kStr, simple: true, tok: t, s: func(m *Machine) string { return m.root().str[slot] }}, true, nil
 		}
-		return cx{k: kFloat, simple: true, tok: t, ref: v.ref, f: func(m *Machine) float64 { p := m.root(); return p.regs[slot] }}, true, nil
+		return cx{k: kFloat, simple: true, tok: t, ref: v.ref, f: func(m *Machine) float64 { p := m.root(); return p.buf[slot][p.i] }}, true, nil
 	}
 	if v.init != nil && !c.inOuter[t.text] {
 		c.inOuter[t.text] = true
@@ -227,8 +218,8 @@ func (c *compiler) outerName(t token) (cx, bool, error) {
 func (m *Machine) secValue(call *secCall, j int) float64 {
 	tf, sym := call.tf(m), call.sym(m)
 	r := m.secs[call.id]
-	if r == nil || r.generation != m.generation || r.tf != tf || r.sym != sym {
-		r = m.secRun(call, r, tf, sym)
+	if r == nil || r.n != len(m.bars) || r.newest != m.bars[len(m.bars)-1] || r.tf != tf || r.sym != sym {
+		r = m.secRun(call, tf, sym)
 		if m.secs == nil {
 			m.secs = map[int]*secRun{}
 		}
@@ -249,53 +240,29 @@ func (m *Machine) secValue(call *secCall, j int) float64 {
 	if k < 0 || gaps && at(m.i-1) == k {
 		return nan
 	}
-	return r.sub.buf[call.slots[j]][k]
+	return r.vals[j][k]
 }
 
 // secRun merges the chart's bars into call's longer ones and runs its
 // expression on them.
-func (m *Machine) secRun(call *secCall, r *secRun, rawTF, rawSym string) *secRun {
+func (m *Machine) secRun(call *secCall, rawTF, rawSym string) *secRun {
 	heikin := strings.HasPrefix(rawSym, "__ha__:")
 	sym := strings.TrimPrefix(rawSym, "__ha__:")
-	if sym != "" && sym != m.env.Ticker {
-		panic(&RunError{Bar: m.i, Msg: lang.T("OpenBar 拿不到别的品种的数据（request.security 只支持 syminfo.tickerid）")})
-	}
+	// A symbol the chart cannot supply reads as its own market: the compiler
+	// has already warned that the data is a stand-in.
+	_ = sym
 	bars := m.bars
-	from, dirty := 0, 0
-	if r != nil && r.tf == rawTF && r.sym == rawSym && r.generation+1 == m.generation && m.secFrom > 0 && r.n == m.secFrom+1 && bars[m.secFrom].T == r.lastTime {
-		from = m.secFrom
-		dirty = r.of[from]
-	} else {
-		r = &secRun{tf: rawTF, sym: rawSym, sub: &Machine{s: call.sub, parent: m}}
-	}
-	r.of = append(r.of[:from], make([]int, len(bars)-from)...)
-	r.generation = m.generation
-	r.n = len(bars)
-	r.lastTime = bars[len(bars)-1].T
+	r := &secRun{of: make([]int, len(bars)), n: len(bars), newest: bars[len(bars)-1], tf: rawTF, sym: rawSym}
 	tf := rawTF
 	if tf == m.env.Period || tfMillis(tf, m.env) <= m.env.IntervalMs {
 		tf = "" // the chart's own bars
 	}
-	long := r.long[:dirty]
+	var long []market.Bar
 	key := int64(math.MinInt64)
-	if from > 0 && r.joined {
-		long = append(long, r.prior)
-		key = bars[from].T
-		if tf != "" {
-			key = m.periodOf(tf, key)
-		}
-	}
-	for i := from; i < len(bars); i++ {
-		b := bars[i]
+	for i, b := range bars {
 		k := b.T
 		if tf != "" {
 			k = m.periodOf(tf, b.T)
-		}
-		if i == len(bars)-1 {
-			r.joined = len(long) > 0 && key == k
-			if r.joined {
-				r.prior = long[len(long)-1]
-			}
 		}
 		if len(long) == 0 || k != key {
 			key = k
@@ -307,7 +274,7 @@ func (m *Machine) secRun(call *secCall, r *secRun, rawTF, rawSym string) *secRun
 		r.of[i] = len(long) - 1
 	}
 	if heikin {
-		for i := dirty; i < len(long); i++ {
+		for i := range long {
 			b := long[i]
 			haC := (b.O + b.H + b.L + b.C) / 4
 			haO := (b.O + b.C) / 2
@@ -322,12 +289,15 @@ func (m *Machine) secRun(call *secCall, r *secRun, rawTF, rawSym string) *secRun
 	if tf != "" {
 		env.Period, env.IntervalMs, env.LastClosed = tf, tfMillis(tf, m.env), false
 	}
-	r.long = long
-	sub := call.sub.Run(r.sub, long, nil, dirty, env)
+	sub := &Machine{s: call.sub, parent: m}
+	sub = call.sub.Run(sub, long, nil, 0, env)
 	if sub.Err != nil {
 		panic(&RunError{Bar: m.i, Msg: "request.security: " + sub.Err.Error()})
 	}
-	r.sub = sub
+	r.vals = make([][]float64, len(call.slots))
+	for j, slot := range call.slots {
+		r.vals[j] = slices.Clone(sub.buf[slot][:len(long)])
+	}
 	return r
 }
 
@@ -416,4 +386,59 @@ func tfMillis(tf string, env Env) int64 {
 		return int64(n) * 30 * 86_400_000
 	}
 	return env.IntervalMs
+}
+
+// securityLower is request.security_lower_tf: an array of the expression's
+// values on a finer timeframe. The chart has no finer bars, so the array
+// holds the expression on the chart's own bars: same shape, coarser data.
+func (c *compiler) securityLower(x *callX, sc *scope) (cx, error) {
+	c.warn(x.t, "OpenBar 没有更细周期的数据，request.security_lower_tf 将用图表周期代替")
+	args := make([]expr, 0, len(x.args))
+	for _, a := range x.args {
+		if a.name == "" || a.name == "symbol" || a.name == "timeframe" || a.name == "expression" {
+			args = append(args, a.x)
+		}
+	}
+	if len(args) < 3 {
+		return cx{}, errAt(x.t, "request.security_lower_tf 要有品种、周期和表达式")
+	}
+	// [high, low, close] asks for an array of each, in that order.
+	if tu, ok := args[2].(*tupleX); ok {
+		vals := make([]cx, len(tu.xs))
+		for i, e := range tu.xs {
+			v, err := c.expr(e, sc)
+			if err != nil {
+				return cx{}, err
+			}
+			if v.k != kFloat {
+				return cx{}, errAt(e.at(), "request.security_lower_tf 的表达式要是数值")
+			}
+			vals[i] = v
+		}
+		refs := make([]ref, len(vals))
+		for i := range refs {
+			refs[i] = ref{arr: true, elem: "float"}
+		}
+		c.s.arrays = true
+		return cx{k: kTuple, n: len(vals), refs: refs, kinds: make([]vkind, len(vals)), tu: func(m *Machine) []float64 {
+			out := make([]float64, len(vals))
+			for i, v := range vals {
+				out[i] = m.newArray([]float64{v.f(m)}, false)
+			}
+			return out
+		}}, nil
+	}
+	v, err := c.expr(args[2], sc)
+	if err != nil {
+		return cx{}, err
+	}
+	if v.k != kFloat {
+		return cx{}, errAt(args[2].at(), "request.security_lower_tf 的表达式要是数值")
+	}
+	c.s.arrays = true
+	out := numX(func(m *Machine) float64 {
+		return m.newArray([]float64{v.f(m)}, false)
+	})
+	out.ref = ref{arr: true, elem: "float"}
+	return out, nil
 }

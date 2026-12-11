@@ -48,6 +48,9 @@ type TableCell struct {
 	TextColor, Bg  float64
 	HAlign, VAlign int
 	TextSize       int // as Label's Size
+	Tooltip        string
+	FontFamily     string
+	Formatting     string
 }
 
 // TableMerge is cells merged into one, the first cell's, from column and
@@ -87,9 +90,14 @@ func (g TableMerge) overlaps(h TableMerge) bool {
 // Tables are those the script left, the oldest first.
 func (m *Machine) Tables() []Table { return m.obj.tables.list() }
 
-func cloneTable(t Table) Table {
-	t.Cells, t.Merges = slices.Clone(t.Cells), slices.Clone(t.Merges)
-	return t
+// cloneTables is k with each table's cells its own, as they change in place.
+func cloneTables(k kept[Table]) kept[Table] {
+	out := k.clone()
+	for id, t := range out.byID {
+		t.Cells, t.Merges = slices.Clone(t.Cells), slices.Clone(t.Merges)
+		out.byID[id] = t
+	}
+	return out
 }
 
 func init() {
@@ -124,11 +132,13 @@ func init() {
 			id, col, row, text := o.num(o.params[0], nan), o.num("column", nan), o.num("row", nan), o.text("text")
 			w, h, tc, bg := o.num("width", 0), o.num("height", 0), o.num("text_color", float64(colors["black"])), o.num("bgcolor", nan)
 			ha, va, ts := o.num("text_halign", AlignCenter), o.num("text_valign", AlignCenter), o.num("text_size", 3)
+			tip, font, fmt := o.text("tooltip"), o.text("text_font_family"), o.text("text_formatting")
 			return voidX(func(m *Machine) {
 				tables(m).set(id(m), func(t *Table) {
-					if c := t.cellAt(col(m), row(m)); c != nil {
+					if c := t.cellAt(m, col(m), row(m)); c != nil {
 						*c = TableCell{Set: true, Text: text(m), Width: w(m), Height: h(m), TextColor: tc(m), Bg: bg(m),
-							HAlign: int(ha(m)), VAlign: int(va(m)), TextSize: int(ts(m))}
+							HAlign: int(ha(m)), VAlign: int(va(m)), TextSize: int(ts(m)),
+							Tooltip: tip(m), FontFamily: font(m), Formatting: fmt(m)}
 					}
 				})
 			})
@@ -148,11 +158,35 @@ func init() {
 			id, col, row, v, s := o.num(o.params[0], nan), o.num("column", nan), o.num("row", nan), o.num(param, nan), o.text(param)
 			return voidX(func(m *Machine) {
 				tables(m).set(id(m), func(t *Table) {
-					if c := t.cellAt(col(m), row(m)); c != nil {
+					if c := t.cellAt(m, col(m), row(m)); c != nil {
 						if !c.Set {
 							*c = TableCell{Set: true, TextColor: float64(colors["black"]), Bg: nan, HAlign: AlignCenter, VAlign: AlignCenter, TextSize: 3}
 						}
 						set(c, v(m), s(m))
+					}
+				})
+			})
+		}}
+	}
+	// The text-only cell setters: tooltip, font family and rich formatting.
+	for _, param := range []string{"tooltip", "text_font_family", "text_formatting"} {
+		objMethods[objTable]["cell_set_"+param] = objMethod{params: []string{"table_id", "column", "row", param}, build: func(_ *compiler, o objArgs, _ bool) cx {
+			id, col, row := o.num(o.params[0], nan), o.num("column", nan), o.num("row", nan)
+			s := o.text(param)
+			return voidX(func(m *Machine) {
+				tables(m).set(id(m), func(t *Table) {
+					if c := t.cellAt(m, col(m), row(m)); c != nil {
+						if !c.Set {
+							*c = TableCell{Set: true, TextColor: float64(colors["black"]), Bg: nan, HAlign: AlignCenter, VAlign: AlignCenter, TextSize: 3}
+						}
+						switch param {
+						case "tooltip":
+							c.Tooltip = s(m)
+						case "text_font_family":
+							c.FontFamily = s(m)
+						case "text_formatting":
+							c.Formatting = s(m)
+						}
 					}
 				})
 			})
@@ -186,14 +220,29 @@ func init() {
 				})
 			}}
 	}
-	spanned("clear", func(t *Table, g TableMerge) {
-		for r := g.Row0; r <= g.Row1; r++ {
-			for c := g.Col0; c <= g.Col1; c++ {
-				*t.Cell(c, r) = TableCell{}
-			}
-		}
-		t.Merges = slices.DeleteFunc(t.Merges, g.overlaps)
-	})
+	objMethods[objTable]["clear"] = objMethod{params: []string{"table_id", "start_column", "start_row", "end_column", "end_row"},
+		build: func(_ *compiler, o objArgs, _ bool) cx {
+			id := o.num(o.params[0], nan)
+			c0, r0, c1, r1 := o.num("start_column", nan), o.num("start_row", nan), o.num("end_column", nan), o.num("end_row", nan)
+			return voidX(func(m *Machine) {
+				tables(m).set(id(m), func(t *Table) {
+					g, ok := t.span(c0(m), r0(m), c1(m), r1(m))
+					if !ok {
+						if math.IsNaN(c0(m) + r0(m)) { // no place given: the whole table, as TradingView's
+							g = TableMerge{0, 0, t.Cols - 1, t.Rows - 1}
+						} else {
+							return
+						}
+					}
+					for r := g.Row0; r <= g.Row1; r++ {
+						for c := g.Col0; c <= g.Col1; c++ {
+							*t.Cell(c, r) = TableCell{}
+						}
+					}
+					t.Merges = slices.DeleteFunc(t.Merges, g.overlaps)
+				})
+			})
+		}}
 	spanned("merge_cells", func(t *Table, g TableMerge) {
 		if g.Col0 == g.Col1 && g.Row0 == g.Row1 || slices.ContainsFunc(t.Merges, g.overlaps) {
 			return
@@ -202,11 +251,15 @@ func init() {
 	})
 }
 
-// cellAt is the cell at the column and row a script gives, nil for na or
-// one outside the table.
-func (t *Table) cellAt(col, row float64) *TableCell {
+// cellAt is the cell at the column and row a script gives, nil for na. A
+// place outside the grid stops the script, as TradingView's does.
+func (t *Table) cellAt(m *Machine, col, row float64) *TableCell {
 	if math.IsNaN(col + row) {
 		return nil
 	}
-	return t.Cell(int(col), int(row))
+	c := t.Cell(int(col), int(row))
+	if c == nil {
+		m.runErr("表格的格子（列 %v，行 %v）超出范围（表是 %d 列 %d 行）", col, row, t.Cols, t.Rows)
+	}
+	return c
 }

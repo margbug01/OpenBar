@@ -22,9 +22,15 @@ import (
 )
 
 func main() {
-	barsN := flag.Int("bars", 600, "number of synthetic 1h bars to run on")
+	barsN := flag.Int("bars", 600, "number of synthetic bars to run on")
+	spacing := flag.Int("spacing", 3600, "seconds each synthetic bar spans: 60 is a 1m chart")
 	markdown := flag.Bool("markdown", false, "extract fenced ```pine / ```pinescript code blocks from input")
 	flag.Parse()
+	iv := int64(*spacing) * 1000
+	if iv <= 0 {
+		fmt.Fprintln(os.Stderr, "pinecheck: -spacing must be positive")
+		os.Exit(2)
+	}
 
 	src, err := readInput(flag.Args())
 	if err != nil {
@@ -43,13 +49,13 @@ func main() {
 		snippets = []string{src}
 	}
 
-	bars := syntheticBars(*barsN)
+	bars := syntheticBars(*barsN, iv)
 	failed := false
 	for i, code := range snippets {
 		if len(snippets) > 1 {
 			fmt.Printf("### Snippet %d\n\n", i+1)
 		}
-		res := checkSnippet(code, bars)
+		res := checkSnippet(code, bars, iv)
 		fmt.Print(res.format())
 		if len(snippets) > 1 && i < len(snippets)-1 {
 			fmt.Println()
@@ -79,7 +85,7 @@ type result struct {
 	bars       int
 }
 
-func checkSnippet(src string, bars []market.Bar) result {
+func checkSnippet(src string, bars []market.Bar, iv int64) result {
 	t0 := time.Now()
 	s, err := pine.Compile(src)
 	res := result{compileDur: time.Since(t0), bars: len(bars)}
@@ -99,8 +105,8 @@ func checkSnippet(src string, bars []market.Bar) result {
 	env := pine.Env{
 		Tick:       0.01,
 		Ticker:     "BTCUSDT",
-		IntervalMs: 3_600_000,
-		Period:     "60",
+		IntervalMs: iv,
+		Period:     periodOf(iv),
 		Loc:        time.UTC,
 		LastClosed: true,
 	}
@@ -195,12 +201,24 @@ func extractPineBlocks(md string) []string {
 	return blocks
 }
 
-func syntheticBars(n int) []market.Bar {
+// periodOf is pine's timeframe.period for a bar size.
+func periodOf(iv int64) string {
+	switch iv {
+	case 60_000:
+		return "1"
+	case 86_400_000:
+		return "D"
+	case 604_800_000:
+		return "W"
+	}
+	return fmt.Sprintf("%d", iv/60_000)
+}
+
+func syntheticBars(n int, ivMs int64) []market.Bar {
 	if n < 10 {
 		n = 10
 	}
 	r := rand.New(rand.NewPCG(1, 2))
-	const ivMs int64 = 3_600_000
 	end := int64(1760000000000) / ivMs * ivMs
 	bars := make([]market.Bar, n)
 	price := 80000.0

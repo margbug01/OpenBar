@@ -2,11 +2,14 @@ package pine
 
 import (
 	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"candle/lang"
 )
 
 // bfn is a built-in function: its parameters by name, in order, and how a
@@ -53,7 +56,7 @@ func length(v float64) int {
 
 // record keeps v's values by bar in a buffer of its own.
 func (c *compiler) record(v cx) (func(m *Machine) float64, int) {
-	b := c.slot(seriesBuffer, false)
+	b := c.newBuf(false)
 	return func(m *Machine) float64 {
 		x := v.f(m)
 		m.buf[b][m.i] = x
@@ -76,6 +79,135 @@ func past(m *Machine, b, k int) float64 {
 	return m.buf[b][m.i-k]
 }
 
+// inBlock is the source's own past when the call may not run on every bar: in
+// an if, a switch or a loop a buffer it kept would have holes. c.depth counts
+// the functions among c.local, so a function's body run straight through is
+// not a block.
+func (c *compiler) inBlock(src cx) func(m *Machine, k int) float64 {
+	if c.local > c.depth && src.hist != nil {
+		return src.hist
+	}
+	return nil
+}
+
+// window is the last n values of a buffer, its holes filled from the source's
+// own past: a call that runs only on some bars leaves the bars it did not run
+// on empty, and those are read as the source had them.
+func window(m *Machine, hist func(m *Machine, k int) float64, b, n int) []float64 {
+	w := win(m, b, n)
+	if w == nil || hist == nil {
+		return w
+	}
+	holes := false
+	for _, v := range w {
+		if math.IsNaN(v) {
+			holes = true
+			break
+		}
+	}
+	if !holes {
+		return w
+	}
+	w = slices.Clone(w)
+	for k := range w {
+		if j := len(w) - 1 - k; math.IsNaN(w[j]) {
+			w[j] = hist(m, k)
+		}
+	}
+	return w
+}
+
+// pastAt is the last n values up to bar at, read from a source's own past.
+func pastAt(m *Machine, hist func(m *Machine, k int) float64, at, n int) []float64 {
+	if n < 1 || at < n-1 || at > m.i {
+		return nil
+	}
+	w := make([]float64, n)
+	for k := range w {
+		w[n-1-k] = hist(m, m.i-at+k)
+	}
+	return w
+}
+
+// presentWindow is the last n values of a call's buffer that exist, oldest
+// first: a hole, whether the source was na or the call did not run on that
+// bar, is walked past so the window reaches further back. nil while fewer
+// than n exist.
+func presentWindow(m *Machine, hist func(m *Machine, k int) float64, b, n int) []float64 {
+	return presentWindowAt(m, hist, b, m.i, n)
+}
+
+// presentWindowAt is presentWindow ending at bar at. A window with no hole,
+// the usual one, is the buffer itself and costs no copy.
+func presentWindowAt(m *Machine, hist func(m *Machine, k int) float64, b, at, n int) []float64 {
+	if n < 1 {
+		return nil
+	}
+	if at >= n-1 {
+		if w := m.buf[b][at-n+1 : at+1]; !anyNaN(w) {
+			return w
+		}
+	}
+	w := make([]float64, 0, n)
+	for k := at; k >= 0 && len(w) < n; k-- {
+		x := m.buf[b][k]
+		if math.IsNaN(x) && hist != nil {
+			x = hist(m, m.i-k)
+		}
+		if !math.IsNaN(x) {
+			w = append(w, x)
+		}
+	}
+	if len(w) < n {
+		return nil
+	}
+	slices.Reverse(w)
+	return w
+}
+
+// presentPast is presentWindowAt from a source's own past alone, for a call
+// that has no buffer of its own on the bars it skipped.
+func presentPast(m *Machine, hist func(m *Machine, k int) float64, at, n int) []float64 {
+	if n < 1 {
+		return nil
+	}
+	w := make([]float64, 0, n)
+	for k := at; k >= 0 && len(w) < n; k-- {
+		if x := hist(m, m.i-k); !math.IsNaN(x) {
+			w = append(w, x)
+		}
+	}
+	if len(w) < n {
+		return nil
+	}
+	slices.Reverse(w)
+	return w
+}
+
+// windowExtreme is the highest (sign 1) or lowest (sign -1) of the last n
+// values that exist from bar n-1 on, or as many as there are, and how many
+// chart bars back it is; na when the call has run on fewer than n bars.
+func windowExtreme(m *Machine, hist func(m *Machine, k int) float64, b, n int, sign float64) (float64, float64) {
+	if n < 1 || m.i < n-1 {
+		return nan, nan
+	}
+	best, at, found := nan, nan, 0
+	for k := m.i; k >= 0 && found < n; k-- {
+		x := m.buf[b][k]
+		if math.IsNaN(x) && hist != nil {
+			x = hist(m, m.i-k)
+		}
+		if math.IsNaN(x) {
+			continue
+		}
+		found++
+		if math.IsNaN(best) || (x-best)*sign > 0 {
+			best, at = x, float64(k-m.i)
+		}
+	}
+	return best, at
+}
+
 // rolling is a function of a source's last length values: f is given
 // them, oldest first, and none while there are fewer. One argument is the
 // length, the source then def ("high" for ta.highest).
@@ -89,30 +221,13 @@ func rolling(def string, f func(w []float64) float64) *bfn {
 		if !given(src) || !given(ln) {
 			return cx{}, errAt(x.t, "%s 少了参数", x.fn)
 		}
-		if c.local > c.depth && src.hist != nil { // c.depth counts the functions among c.local
-			// In an if, a switch or a loop, the call may not run on every bar,
-			// and a window it kept would have holes: one of high, of a variable,
-			// is read from the source's own past instead.
-			if src.histSlot > 0 {
-				c.requireHistory(src.histSlot-1, ln)
-			}
-			hist := src.hist
-			return numX(func(m *Machine) float64 {
-				n := length(ln.f(m))
-				if n < 1 || m.i < n-1 {
-					return nan
-				}
-				w := make([]float64, n)
-				for k := range w {
-					w[n-1-k] = hist(m, k)
-				}
-				return f(w)
-			}), nil
-		}
+		// In an if, a switch or a loop the call may not run on every bar, and
+		// the window it kept has holes: they are read from the source's past.
+		hist := c.inBlock(src)
 		rec, b := c.record(src)
 		return numX(func(m *Machine) float64 {
 			rec(m)
-			w := win(m, b, length(ln.f(m)))
+			w := window(m, hist, b, length(ln.f(m)))
 			if w == nil {
 				return nan
 			}
@@ -128,6 +243,57 @@ func anyNaN(w []float64) bool {
 		}
 	}
 	return false
+}
+
+// rollingPresent is rolling over the last length values that exist, as
+// TradingView's ta.sma, ta.stdev, ta.median and math.sum read their window.
+func rollingPresent(def string, f func(w []float64) float64) *bfn {
+	params := []string{"source", "length"}
+	return &bfn{params: params, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+		src, ln := a[0], a[1]
+		if def != "" && !given(ln) {
+			src, ln = barX(def), a[0]
+		}
+		if !given(src) || !given(ln) {
+			return cx{}, errAt(x.t, "%s 少了参数", x.fn)
+		}
+		hist := c.inBlock(src)
+		rec, b := c.record(src)
+		return numX(func(m *Machine) float64 {
+			rec(m)
+			w := presentWindow(m, hist, b, length(ln.f(m)))
+			if w == nil {
+				return nan
+			}
+			return f(w)
+		}), nil
+	}}
+}
+
+// rollingExtreme is ta.highest and its family: the last length values that
+// exist from bar length-1 on, or as many as there are, and for the bars
+// forms how many chart bars back the extreme is.
+func rollingExtreme(def string, sign float64, bars bool) *bfn {
+	params := []string{"source", "length"}
+	return &bfn{params: params, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+		src, ln := a[0], a[1]
+		if def != "" && !given(ln) {
+			src, ln = barX(def), a[0]
+		}
+		if !given(src) || !given(ln) {
+			return cx{}, errAt(x.t, "%s 少了参数", x.fn)
+		}
+		hist := c.inBlock(src)
+		rec, b := c.record(src)
+		return numX(func(m *Machine) float64 {
+			rec(m)
+			best, at := windowExtreme(m, hist, b, length(ln.f(m)), sign)
+			if bars {
+				return at
+			}
+			return best
+		}), nil
+	}}
 }
 
 func mean(w []float64) float64 {
@@ -165,30 +331,113 @@ func emaAlpha(n int) float64 { return 2 / float64(n+1) }
 func rmaAlpha(n int) float64 { return 1 / float64(n) }
 
 func (c *compiler) smooth(src, ln cx, alpha func(n int) float64) cx {
+	hist := c.inBlock(src)
+	st := c.newBuf(false)
+	if hist != nil {
+		// In an if, a switch or a loop the call runs on some bars only: the
+		// bars it skipped are worked out from the source's own past, once,
+		// and the newest bar then costs no more than one step. A source that
+		// is na gives na but leaves the average where it was.
+		return numX(func(m *Machine) float64 {
+			s := m.buf[st]
+			j := m.i
+			for j > 0 && math.IsNaN(s[j-1]) { // back to the last bar worked out
+				j--
+			}
+			n := length(ln.f(m))
+			for k := j; k <= m.i; k++ {
+				v := hist(m, m.i-k)
+				prev := nan
+				if k > 0 {
+					prev = s[k-1]
+				}
+				switch {
+				case math.IsNaN(v):
+					s[k] = prev
+				case !math.IsNaN(prev) && n >= 1:
+					al := alpha(n)
+					s[k] = al*v + (1-al)*prev
+				default:
+					if w := presentPast(m, hist, k, n); w != nil {
+						s[k] = mean(w)
+					} else {
+						s[k] = nan
+					}
+				}
+			}
+			if math.IsNaN(hist(m, 0)) {
+				return nan
+			}
+			return s[m.i]
+		})
+	}
 	rec, b := c.record(src)
-	o := c.previousSlot()
 	return numX(func(m *Machine) float64 {
 		v := rec(m)
 		n := length(ln.f(m))
-
-		if m.i > 0 && !math.IsNaN(m.history(o, 1)) && n >= 1 {
-			al := alpha(n)
-			m.regs[o] = al*v + (1-al)*m.history(o, 1)
-		} else if w := win(m, b, n); w != nil && !anyNaN(w) {
-			m.regs[o] = mean(w)
-		} else {
-			m.regs[o] = nan
+		s := m.buf[st]
+		prev := nan
+		if m.i > 0 {
+			prev = s[m.i-1]
 		}
-		return m.regs[o]
+		if math.IsNaN(v) {
+			s[m.i] = prev
+			return nan
+		}
+		switch {
+		case !math.IsNaN(prev) && n >= 1:
+			al := alpha(n)
+			s[m.i] = al*v + (1-al)*prev
+		default:
+			if w := presentWindow(m, hist, b, n); w != nil {
+				s[m.i] = mean(w)
+			} else {
+				s[m.i] = nan
+			}
+		}
+		return s[m.i]
 	})
 }
 
+// prevPresent is the last value that exists at or before bar from.
+func prevPresent(m *Machine, hist func(m *Machine, k int) float64, b, from int) float64 {
+	for k := from; k >= 0; k-- {
+		x := m.buf[b][k]
+		if math.IsNaN(x) && hist != nil {
+			x = hist(m, m.i-k)
+		}
+		if !math.IsNaN(x) {
+			return x
+		}
+	}
+	return nan
+}
+
+// wma is ta.wma: na until length chart bars have passed, then the window
+// holds the last value before a hole in its slot.
 func (c *compiler) wma(src, ln cx) cx {
+	hist := c.inBlock(src)
 	rec, b := c.record(src)
 	return numX(func(m *Machine) float64 {
 		rec(m)
-		w := win(m, b, length(ln.f(m)))
-		if w == nil || anyNaN(w) {
+		n := length(ln.f(m))
+		if m.i < n-1 {
+			return nan
+		}
+		w := window(m, hist, b, n)
+		if w == nil {
+			return nan
+		}
+		w = slices.Clone(w)
+		fill := prevPresent(m, hist, b, m.i-n)
+		for j := range w {
+			if math.IsNaN(w[j]) {
+				w[j] = fill
+			} else {
+				fill = w[j]
+			}
+		}
+		if anyNaN(w) {
 			return nan
 		}
 		return wmaOf(w)
@@ -196,10 +445,11 @@ func (c *compiler) wma(src, ln cx) cx {
 }
 
 func (c *compiler) sma(src, ln cx) cx {
+	hist := c.inBlock(src)
 	rec, b := c.record(src)
 	return numX(func(m *Machine) float64 {
 		rec(m)
-		w := win(m, b, length(ln.f(m)))
+		w := window(m, hist, b, length(ln.f(m)))
 		if w == nil || anyNaN(w) {
 			return nan
 		}
@@ -221,7 +471,22 @@ func barX(key string) cx {
 
 // trX is the true range; na on the first bar unless handleNa, then high - low.
 func trX(handleNa bool) cx {
-	return numX(func(m *Machine) float64 { return trueRange(m, handleNa) })
+	v := numX(func(m *Machine) float64 { return trueRange(m, handleNa) })
+	v.hist = func(m *Machine, k int) float64 {
+		if k < 0 || k > m.i {
+			return nan
+		}
+		j := m.i - k
+		if j == 0 {
+			if handleNa {
+				return m.bars[0].H - m.bars[0].L
+			}
+			return nan
+		}
+		b, pc := m.bars[j], m.bars[j-1].C
+		return math.Max(b.H-b.L, math.Max(math.Abs(b.H-pc), math.Abs(b.L-pc)))
+	}
+	return v
 }
 
 func trueRange(m *Machine, handleNa bool) float64 {
@@ -238,6 +503,9 @@ func trueRange(m *Machine, handleNa bool) float64 {
 
 func pure(params []string, f func(a []cx) func(m *Machine) float64) *bfn {
 	return &bfn{params: params, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+		if len(params) > 0 && !strings.HasSuffix(params[0], "…") && (len(a) == 0 || !given(a[0])) {
+			return cx{}, errAt(x.t, "%s 少了参数 %s", x.fn, params[0])
+		}
 		for i, v := range a {
 			if given(v) && v.k != kFloat {
 				return cx{}, errAt(v.tok, "%s 的参数 %s 要是数值", x.fn, params[min(i, len(params)-1)])
@@ -323,13 +591,13 @@ func init() {
 			if err := need(x, a, []string{"source"}, "source"); err != nil {
 				return cx{}, err
 			}
-			o := c.previousSlot()
+			o := c.newBuf(false)
 			return numX(func(m *Machine) float64 {
 				v := a[0].f(m)
 				if math.IsNaN(v) && m.i > 0 {
-					v = m.history(o, 1)
+					v = m.buf[o][m.i-1]
 				}
-				m.regs[o] = v
+				m.buf[o][m.i] = v
 				return v
 			}), nil
 		}},
@@ -358,6 +626,24 @@ func init() {
 			}
 			return v
 		}),
+		"math.random": {params: []string{"min", "max"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) && !given(a[1]) {
+				return numX(func(m *Machine) float64 { return m.rand.Float64() }), nil
+			}
+			if !given(a[0]) || !given(a[1]) {
+				return cx{}, errAt(x.t, "math.random 要么不给参数，要么给最小值和最大值")
+			}
+			return numX(func(m *Machine) float64 {
+				lo, hi := math.Round(a[0].f(m)), math.Round(a[1].f(m))
+				if math.IsNaN(lo) || math.IsNaN(hi) {
+					return nan
+				}
+				if hi < lo {
+					lo, hi = hi, lo
+				}
+				return lo + math.Floor(m.rand.Float64()*(hi-lo+1))
+			}), nil
+		}},
 		"math.pow": pure([]string{"base", "exponent"}, func(a []cx) func(m *Machine) float64 {
 			return func(m *Machine) float64 { return math.Pow(a[0].f(m), a[1].f(m)) }
 		}),
@@ -379,10 +665,7 @@ func init() {
 		"math.max": fold(math.Max, false),
 		"math.min": fold(math.Min, false),
 		"math.avg": fold(func(a, b float64) float64 { return a + b }, true),
-		"math.sum": rolling("", func(w []float64) float64 {
-			if anyNaN(w) {
-				return nan
-			}
+		"math.sum": rollingPresent("", func(w []float64) float64 {
 			s := 0.0
 			for _, v := range w {
 				s += v
@@ -390,20 +673,15 @@ func init() {
 			return s
 		}),
 
-		"ta.sma": rolling("", func(w []float64) float64 {
-			if anyNaN(w) {
-				return nan
-			}
-			return mean(w)
-		}),
+		"ta.sma": rollingPresent("", mean),
 		"ta.ema": smoothing(emaAlpha),
 		"ta.rma": smoothing(rmaAlpha),
-		"ta.wma": rolling("", func(w []float64) float64 {
-			if anyNaN(w) {
-				return nan
+		"ta.wma": {params: []string{"source", "length"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if err := need(x, a, []string{"source", "length"}, "source", "length"); err != nil {
+				return cx{}, err
 			}
-			return wmaOf(w)
-		}),
+			return c.wma(a[0], a[1]), nil
+		}},
 		"ta.stdev": {params: []string{"source", "length", "biased"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			return c.deviation(a, x, true)
 		}},
@@ -421,30 +699,25 @@ func init() {
 			}
 			return s / float64(len(w))
 		}),
-		"ta.median": rolling("", func(w []float64) float64 {
-			s := slices.DeleteFunc(slices.Clone(w), math.IsNaN)
-			if len(s) == 0 {
-				return nan
-			}
+		"ta.median": rollingPresent("", func(w []float64) float64 {
+			s := slices.Clone(w)
 			sort.Float64s(s)
 			if len(s)%2 == 1 {
 				return s[len(s)/2]
 			}
 			return (s[len(s)/2-1] + s[len(s)/2]) / 2
 		}),
-		"ta.highest": rolling("high", func(w []float64) float64 { return extreme(w, 1) }),
-		"ta.lowest":  rolling("low", func(w []float64) float64 { return extreme(w, -1) }),
-		"ta.highestbars": rolling("high", func(w []float64) float64 {
-			return extremeAt(w, 1)
+		"ta.highest":     rollingExtreme("high", 1, false),
+		"ta.lowest":      rollingExtreme("low", -1, false),
+		"ta.highestbars": rollingExtreme("high", 1, true),
+		"ta.lowestbars":  rollingExtreme("low", -1, true),
+		"ta.range": rollingPresent("", func(w []float64) float64 {
+			return extreme(w, 1) - extreme(w, -1)
 		}),
-		"ta.lowestbars": rolling("low", func(w []float64) float64 {
-			return extremeAt(w, -1)
-		}),
-		"ta.range": rolling("", func(w []float64) float64 { return extreme(w, 1) - extreme(w, -1) }),
 		"ta.percentrank": rolling("", func(w []float64) float64 {
 			cur := w[len(w)-1]
 			if math.IsNaN(cur) {
-				return nan
+				return 0
 			}
 			k := 0
 			for _, v := range w[:len(w)-1] {
@@ -553,26 +826,33 @@ func init() {
 			if err := need(x, a, []string{"source1", "source2", "length"}, "source1", "source2", "length"); err != nil {
 				return cx{}, err
 			}
-			ra, ba := c.record(a[0])
-			rb, bb := c.record(a[1])
+			sx, sy := a[0], a[1]
+			// TradingView's reference writes it out of five moving averages,
+			// each over its own last values that exist.
+			rx, bx := c.record(sx)
+			ry, by := c.record(sy)
+			rxy, bxy := c.record(numX(func(m *Machine) float64 { return sx.f(m) * sy.f(m) }))
+			rxx, bxx := c.record(numX(func(m *Machine) float64 { return sx.f(m) * sx.f(m) }))
+			ryy, byy := c.record(numX(func(m *Machine) float64 { return sy.f(m) * sy.f(m) }))
 			return numX(func(m *Machine) float64 {
-				ra(m)
-				rb(m)
+				rx(m)
+				ry(m)
+				rxy(m)
+				rxx(m)
+				ryy(m)
 				n := length(a[2].f(m))
-				wa, wb := win(m, ba, n), win(m, bb, n)
-				if wa == nil || anyNaN(wa) || anyNaN(wb) {
+				wx, wy := presentWindow(m, nil, bx, n), presentWindow(m, nil, by, n)
+				wxy, wxx, wyy := presentWindow(m, nil, bxy, n), presentWindow(m, nil, bxx, n), presentWindow(m, nil, byy, n)
+				if wx == nil || wy == nil || wxy == nil || wxx == nil || wyy == nil {
 					return nan
 				}
-				ma, mb := mean(wa), mean(wb)
-				var sab, saa, sbb float64
-				for j := range wa {
-					da, db := wa[j]-ma, wb[j]-mb
-					sab, saa, sbb = sab+da*db, saa+da*da, sbb+db*db
-				}
-				if saa == 0 || sbb == 0 {
+				mx, my := mean(wx), mean(wy)
+				ex := mean(wxx) - mx*mx
+				ey := mean(wyy) - my*my
+				if ex <= 0 || ey <= 0 {
 					return nan
 				}
-				return sab / math.Sqrt(saa*sbb)
+				return (mean(wxy) - mx*my) / math.Sqrt(ex*ey)
 			}), nil
 		}},
 		"ta.change": {params: []string{"source", "length"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
@@ -600,8 +880,14 @@ func init() {
 				return cx{}, err
 			}
 			rec, b := c.record(a[0])
-			up := c.smooth(numX(func(m *Machine) float64 { return math.Max(rec(m)-past(m, b, 1), 0) }), a[1], rmaAlpha)
-			down := c.smooth(numX(func(m *Machine) float64 { return -math.Min(m.buf[b][m.i]-past(m, b, 1), 0) }), a[1], rmaAlpha)
+			up := numX(func(m *Machine) float64 { return math.Max(rec(m)-past(m, b, 1), 0) })
+			down := numX(func(m *Machine) float64 { return -math.Min(m.buf[b][m.i]-past(m, b, 1), 0) })
+			if h := a[0].hist; h != nil { // the past the smoothing reads when the call runs in an if
+				up.hist = func(m *Machine, k int) float64 { return math.Max(h(m, k)-h(m, k+1), 0) }
+				down.hist = func(m *Machine, k int) float64 { return -math.Min(h(m, k)-h(m, k+1), 0) }
+			}
+			up = c.smooth(up, a[1], rmaAlpha)
+			down = c.smooth(down, a[1], rmaAlpha)
 			return numX(func(m *Machine) float64 {
 				u := up.f(m)
 				d := down.f(m)
@@ -618,7 +904,25 @@ func init() {
 		}},
 		"ta.tr": {params: []string{"handle_na"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			h := or(a[0], 0)
-			return numX(func(m *Machine) float64 { return trueRange(m, truth(h.f(m))) }), nil
+			if h.konst { // a constant handle_na, as scripts write it
+				return trX(truth(h.kv)), nil
+			}
+			v := numX(func(m *Machine) float64 { return trueRange(m, truth(h.f(m))) })
+			v.hist = func(m *Machine, k int) float64 {
+				if k < 0 || k > m.i {
+					return nan
+				}
+				j := m.i - k
+				if j == 0 {
+					if truth(h.f(m)) {
+						return m.bars[0].H - m.bars[0].L
+					}
+					return nan
+				}
+				b, pc := m.bars[j], m.bars[j-1].C
+				return math.Max(b.H-b.L, math.Max(math.Abs(b.H-pc), math.Abs(b.L-pc)))
+			}
+			return v, nil
 		}},
 		"ta.atr": {params: []string{"length"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			if err := need(x, a, []string{"length"}, "length"); err != nil {
@@ -657,16 +961,16 @@ func init() {
 			if err := need(x, a, []string{"condition"}, "condition"); err != nil {
 				return cx{}, err
 			}
-			last := c.previousSlot()
+			last := c.newBuf(false)
 			return numX(func(m *Machine) float64 {
 				at := nan
 				if m.i > 0 {
-					at = m.history(last, 1)
+					at = m.buf[last][m.i-1]
 				}
 				if truth(a[0].f(m)) {
 					at = float64(m.i)
 				}
-				m.regs[last] = at
+				m.buf[last][m.i] = at
 				return float64(m.i) - at
 			}), nil
 		}},
@@ -692,6 +996,9 @@ func init() {
 				return nan
 			}), nil
 		}},
+		"ta.pivot_point_levels": {params: []string{"type", "anchor", "developing"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return c.pivotPointLevels(a, x)
+		}},
 		"ta.pivothigh": {params: []string{"source", "leftbars", "rightbars"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			return c.pivot(a, x, "high", 1)
 		}},
@@ -703,12 +1010,12 @@ func init() {
 				return cx{}, err
 			}
 			fast, slow := c.smooth(a[0], a[1], emaAlpha), c.smooth(a[0], a[2], emaAlpha)
-			db := c.newLocal(false)
-			dif := numX(func(m *Machine) float64 { return m.regs[db] })
+			db := c.newBuf(false)
+			dif := numX(func(m *Machine) float64 { return m.buf[db][m.i] })
 			sig := c.smooth(dif, a[3], emaAlpha)
 			return cx{k: kTuple, n: 3, tu: func(m *Machine) []float64 {
 				d := fast.f(m) - slow.f(m)
-				m.regs[db] = d
+				m.buf[db][m.i] = d
 				s := sig.f(m)
 				return []float64{d, s, d - s}
 			}}, nil
@@ -719,20 +1026,28 @@ func init() {
 			}
 			rh, bh := c.record(a[1])
 			rl, bl := c.record(a[2])
+			histH := c.inBlock(a[1])
+			histL := c.inBlock(a[2])
+			st := c.newBuf(false)
 			return numX(func(m *Machine) float64 {
 				rh(m)
 				rl(m)
 				v := a[0].f(m)
 				n := length(a[3].f(m))
-				wh, wl := win(m, bh, n), win(m, bl, n)
-				if wh == nil {
-					return nan
+				hi, _ := windowExtreme(m, histH, bh, n, 1)
+				lo, _ := windowExtreme(m, histL, bl, n, -1)
+				prev := nan
+				if m.i > 0 {
+					prev = m.buf[st][m.i-1]
 				}
-				hi, lo := extreme(wh, 1), extreme(wl, -1)
-				if hi == lo || math.IsNaN(hi) || math.IsNaN(lo) {
-					return nan
+				// A missing source or extreme, or a flat range, keeps the
+				// value the last bar had.
+				if math.IsNaN(v) || math.IsNaN(hi) || math.IsNaN(lo) || hi == lo {
+					m.buf[st][m.i] = prev
+					return prev
 				}
-				return 100 * (v - lo) / (hi - lo)
+				m.buf[st][m.i] = 100 * (v - lo) / (hi - lo)
+				return m.buf[st][m.i]
 			}), nil
 		}},
 		"ta.cci": {params: []string{"source", "length"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
@@ -770,20 +1085,165 @@ func init() {
 			if v.k == kStr {
 				return v, nil
 			}
-			if f, _ := konstStr(a[1], ""); f == "mintick" { // as the chart's prices: rounded to the tick, with its decimals
+			if e := c.enums[v.ref.en]; e != nil { // an enum member reads as its name
+				if v.konst {
+					if name, ok := e.label(v.kv); ok {
+						return strX(name), nil
+					}
+				}
 				return cx{k: kStr, s: func(m *Machine) string {
-					t := m.tick()
-					d := max(0, int(math.Ceil(-math.Log10(t)-1e-9)))
-					return strconv.FormatFloat(math.Round(v.f(m)/t)*t, 'f', d, 64)
+					if name, ok := e.label(v.f(m)); ok {
+						return name
+					}
+					return formatNum(v.f(m), "", m.tick())
 				}}, nil
 			}
-			return cx{k: kStr, s: func(m *Machine) string { return numText(v.f(m)) }}, nil
+			pattern := a[1]
+			return cx{k: kStr, s: func(m *Machine) string {
+				p := textAt(pattern, m)
+				x := v.f(m)
+				if strings.TrimPrefix(p, "format.") == "mintick" { // as the chart's prices: rounded to the tick
+					t := m.tick()
+					x = math.Round(x/t) * t
+				}
+				return formatNum(x, p, m.tick())
+			}}, nil
 		}},
 		"str.format": {params: []string{"formatString", "arg…"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			if !given(a[0]) || a[0].k != kStr {
 				return cx{}, errAt(x.t, "str.format 的第一个参数要是文字")
 			}
-			return cx{k: kStr, s: func(m *Machine) string { return formatText(m, a[0].s(m), a[1:]) }}, nil
+			return cx{k: kStr, s: func(m *Machine) string {
+				s := a[0].s(m)
+				for j, v := range a[1:] {
+					s = replacePattern(s, j, v, m)
+					t := ""
+					switch v.k {
+					case kStr:
+						t = v.s(m)
+					case kFloat:
+						t = formatNum(v.f(m), "", m.tick())
+					}
+					s = strings.ReplaceAll(s, "{"+strconv.Itoa(j)+"}", t)
+				}
+				return s
+			}}, nil
+		}},
+		"str.trim": strFn(strings.TrimSpace),
+		"str.substring": {params: []string{"source", "begin_pos", "end_pos"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || a[0].k != kStr || !given(a[1]) {
+				return cx{}, errAt(x.t, "str.substring 要一段文字和起始位置")
+			}
+			return cx{k: kStr, s: func(m *Machine) string {
+				r := []rune(a[0].s(m))
+				n := len(r)
+				from := int(math.Round(a[1].f(m)))
+				to := n
+				if given(a[2]) {
+					to = int(math.Round(a[2].f(m)))
+				}
+				from, to = max(from, 0), min(to, n)
+				if from > to {
+					return ""
+				}
+				return string(r[from:to])
+			}}, nil
+		}},
+		"str.tonumber": {params: []string{"string"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || a[0].k != kStr {
+				return cx{}, errAt(x.t, "str.tonumber 要一段文字")
+			}
+			return numX(func(m *Machine) float64 {
+				v, err := strconv.ParseFloat(strings.TrimSpace(a[0].s(m)), 64)
+				if err != nil {
+					return nan
+				}
+				return v
+			}), nil
+		}},
+		"str.startswith": strPair(strings.HasPrefix),
+		"str.endswith":   strPair(strings.HasSuffix),
+		"str.pos": {params: []string{"source", "str"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || !given(a[1]) || a[0].k != kStr || a[1].k != kStr {
+				return cx{}, errAt(x.t, "str.pos 要两段文字")
+			}
+			return numX(func(m *Machine) float64 {
+				if j := strings.Index(a[0].s(m), a[1].s(m)); j >= 0 {
+					return float64(len([]rune(a[0].s(m)[:j])))
+				}
+				return nan
+			}), nil
+		}},
+		"str.repeat": {params: []string{"source", "repeat", "separator"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || a[0].k != kStr || !given(a[1]) {
+				return cx{}, errAt(x.t, "str.repeat 要一段文字和次数")
+			}
+			if given(a[2]) && a[2].k == kStr {
+				return cx{k: kStr, s: func(m *Machine) string {
+					return echo(m, a[0].s(m), int(math.Round(a[1].f(m))), a[2].s(m))
+				}}, nil
+			}
+			return cx{k: kStr, s: func(m *Machine) string {
+				return echo(m, a[0].s(m), int(math.Round(a[1].f(m))), "")
+			}}, nil
+		}},
+		"str.replace": {params: []string{"source", "target", "replacement", "occurrence"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return strReplace(a, x, "str.replace", false)
+		}},
+		"str.replace_all": {params: []string{"source", "target", "replacement"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return strReplace(a, x, "str.replace_all", true)
+		}},
+		"str.match": {params: []string{"source", "regex"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || !given(a[1]) || a[0].k != kStr || a[1].k != kStr {
+				return cx{}, errAt(x.t, "str.match 要一段文字和一个表达式")
+			}
+			re, ok := konstStr(a[1], "")
+			if !ok { // shortcut: the expression is compiled once, from a constant; a runtime one is not a pattern
+				return cx{k: kStr, s: func(*Machine) string { return "" }}, nil
+			}
+			pat, err := regexp.Compile(re)
+			if err != nil {
+				return cx{}, errAt(a[1].tok, "str.match 的表达式写错了：%s", err.Error())
+			}
+			return cx{k: kStr, s: func(m *Machine) string { return pat.FindString(a[0].s(m)) }}, nil
+		}},
+		"str.split": {params: []string{"string", "separator"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || a[0].k != kStr {
+				return cx{}, errAt(x.t, "str.split 要一段文字")
+			}
+			out := numX(func(m *Machine) float64 {
+				s := a[0].s(m)
+				sep := ""
+				if given(a[1]) && a[1].k == kStr {
+					sep = a[1].s(m)
+				}
+				if sep == "" { // an empty separator splits into characters
+					parts := make([]string, 0, len([]rune(s)))
+					for _, r := range s {
+						parts = append(parts, string(r))
+					}
+					return m.newSArray(parts)
+				}
+				return m.newSArray(strings.Split(s, sep))
+			})
+			out.ref = ref{arr: true, elem: "string"}
+			return out, nil
+		}},
+		"str.format_time": {params: []string{"time", "format", "timezone"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || !given(a[1]) || a[0].k != kFloat || a[1].k != kStr {
+				return cx{}, errAt(x.t, "str.format_time 要一个时间和格式")
+			}
+			var tz cx
+			if given(a[2]) && a[2].k == kStr {
+				tz = a[2]
+			}
+			return cx{k: kStr, s: func(m *Machine) string {
+				loc := m.env.Loc
+				if given(tz) {
+					loc = pineLoc(tz.s(m), loc)
+				}
+				return time.UnixMilli(int64(a[0].f(m))).In(loc).Format(pineLayout(a[1].s(m)))
+			}}, nil
 		}},
 
 		"str.length": {params: []string{"string"}, pure: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
@@ -840,7 +1300,7 @@ func init() {
 			}
 		}),
 
-		"timestamp": {params: []string{"year", "month", "day", "hour", "minute", "second"}, compile: compileTimestamp},
+		"timestamp": {params: []string{"timezone", "year", "month", "day", "hour", "minute", "second"}, compile: compileTimestamp},
 		"timeframe.change": {params: []string{"timeframe"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			if !given(a[0]) || a[0].k != kStr {
 				return cx{}, errAt(x.t, "timeframe.change 的周期要是文字，如 \"D\"")
@@ -903,6 +1363,26 @@ func init() {
 				return "__ha__:" + strings.TrimPrefix(sym.s(m), "__ha__:")
 			}}, nil
 		}},
+		// The ticker of another chart type. Its bars are not here, so the id
+		// is the plain one, as ticker.modify gives back what it is given.
+		"ticker.kagi": {params: []string{"symbol", "param", "style"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return tickerAsIs(a)
+		}},
+		"ticker.linebreak": {params: []string{"symbol", "param", "style"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return tickerAsIs(a)
+		}},
+		"ticker.pointfigure": {params: []string{"symbol", "source", "style", "param", "reversal"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return tickerAsIs(a)
+		}},
+		"ticker.renko": {params: []string{"symbol", "style", "param"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			return tickerAsIs(a)
+		}},
+		"ticker.inherit": {params: []string{"from_tickerid", "symbol"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+			if !given(a[0]) || a[0].k != kStr {
+				return cx{k: kStr, s: func(m *Machine) string { return m.env.Ticker }}, nil
+			}
+			return tickerAsIs(a)
+		}},
 		"ticker.new": {params: []string{"prefix", "ticker", "session", "adjustment"}, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 			if !given(a[1]) || a[1].k != kStr {
 				return cx{k: kStr, s: func(m *Machine) string { return m.env.Ticker }}, nil
@@ -922,22 +1402,41 @@ func init() {
 				return cx{}, err
 			}
 			part := f
+			var tz cx
+			if given(a[1]) && a[1].k == kStr {
+				tz = a[1]
+			}
 			return numX(func(m *Machine) float64 {
 				t := a[0].f(m)
 				if math.IsNaN(t) {
 					return nan
 				}
-				return timePart(time.UnixMilli(int64(t)).In(m.env.Loc), part)
+				loc := m.env.Loc
+				if given(tz) {
+					loc = pineLoc(tz.s(m), loc)
+				}
+				return timePart(time.UnixMilli(int64(t)).In(loc), part)
 			}), nil
 		}}
 	}
 	for name, kind := range map[string]string{"input.int": "int", "input.float": "float", "input.bool": "bool",
 		"input.source": "source", "input.string": "string", "input.color": "color", "input": "", "input.price": "float",
-		"input.timeframe": "timeframe", "input.session": "fixed", "input.symbol": "fixed", "input.text_area": "fixed", "input.time": "fixedNum"} {
+		"input.timeframe": "timeframe", "input.session": "fixed", "input.symbol": "fixed", "input.text_area": "fixed", "input.time": "fixedNum", "input.enum": "enum"} {
 		builtinFuncs[name] = inputFn(kind)
 	}
 	builtinFuncs["indicator"] = &bfn{params: []string{"title", "shorttitle", "overlay", "format", "precision", "max_labels_count", "max_lines_count", "max_boxes_count", "max_polylines_count"}, global: true, compile: compileIndicator}
-	builtinFuncs["plot"] = &bfn{params: []string{"series", "title", "color", "linewidth", "style", "trackprice", "histbase", "offset", "join", "editable", "show_last", "display", "format", "precision", "force_overlay"}, global: true, compile: compilePlot}
+	// A library runs as an indicator does, drawing what it plots to show its
+	// functions at work; other scripts cannot import it yet.
+	builtinFuncs["library"] = &bfn{params: []string{"title", "overlay", "dynamic_requests"}, global: true, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
+		c.warn(x.t, "这是%s脚本：OpenBar 按指标运行它，别的脚本还不能 import", lang.T("库"))
+		args := make([]cx, 9)
+		for i := range args {
+			args[i] = cx{k: kMissing}
+		}
+		args[0], args[2] = a[0], a[1]
+		return compileIndicator(c, args, x)
+	}}
+	builtinFuncs["plot"] = &bfn{params: []string{"series", "title", "color", "linewidth", "style", "trackprice", "histbase", "offset", "join", "editable", "show_last", "display", "format", "precision", "force_overlay", "linestyle"}, global: true, compile: compilePlot}
 	builtinFuncs["hline"] = &bfn{params: []string{"price", "title", "color", "linestyle", "linewidth", "editable", "display"}, global: true, compile: compileHline}
 	builtinFuncs["barcolor"] = &bfn{params: []string{"color", "offset", "editable", "show_last", "title", "display"}, global: true, compile: compileBarcolor}
 	builtinFuncs["bgcolor"] = &bfn{params: []string{"color", "offset", "editable", "show_last", "title", "display", "overlay", "force_overlay"}, global: true, compile: compileBg}
@@ -947,6 +1446,15 @@ func init() {
 	builtinFuncs["alertcondition"] = &bfn{params: []string{"condition", "title", "message"}, global: true, compile: compileAlertCond}
 	builtinFuncs["alert"] = &bfn{params: []string{"message", "freq"}, compile: compileAlertCall}
 	initStrategyBuiltins()
+}
+
+// tickerAsIs is the id a chart type's ticker keeps here: the plain one, as
+// the bars of the other type are not in hand.
+func tickerAsIs(a []cx) (cx, error) {
+	if len(a) == 0 || !given(a[0]) || a[0].k != kStr {
+		return cx{k: kStr, s: func(m *Machine) string { return m.env.Ticker }}, nil
+	}
+	return a[0], nil
 }
 
 func roundHalfUp(v float64) float64 { return math.Floor(v + 0.5) }
@@ -1011,10 +1519,11 @@ func (c *compiler) deviation(a []cx, x *callX, root bool) (cx, error) {
 	}
 	rec, b := c.record(a[0])
 	biased := or(a[2], 1)
+	hist := c.inBlock(a[0])
 	return numX(func(m *Machine) float64 {
 		rec(m)
-		w := win(m, b, length(a[1].f(m)))
-		if w == nil || anyNaN(w) {
+		w := presentWindow(m, hist, b, length(a[1].f(m)))
+		if w == nil {
 			return nan
 		}
 		mu := mean(w)
@@ -1040,40 +1549,69 @@ func (c *compiler) change(a []cx, x *callX, f func(v, old float64) float64) (cx,
 	}
 	rec, b := c.record(a[0])
 	ln := or(a[1], 1)
+	hist := c.inBlock(a[0])
 	return numX(func(m *Machine) float64 {
 		v := rec(m)
-		return f(v, past(m, b, length(ln.f(m))))
+		old := past(m, b, length(ln.f(m)))
+		if hist != nil && math.IsNaN(old) { // a bar it did not run on: the source has it
+			old = hist(m, length(ln.f(m)))
+		}
+		return f(v, old)
 	}), nil
 }
 
 func (c *compiler) cum(src cx) cx {
-	o := c.previousSlot()
+	hist := c.inBlock(src)
+	o := c.newBuf(false)
 	return numX(func(m *Machine) float64 {
 		v := src.f(m)
 		prev := 0.0
-		if m.i > 0 && !math.IsNaN(m.history(o, 1)) {
-			prev = m.history(o, 1)
+		if m.i > 0 && !math.IsNaN(m.buf[o][m.i-1]) {
+			prev = m.buf[o][m.i-1]
+		} else if hist != nil { // the first bar it ran on after bars it did not: sum them all
+			for k := m.i; k > 0; k-- {
+				if x := hist(m, k); !math.IsNaN(x) {
+					prev += x
+				}
+			}
 		}
-		if !math.IsNaN(v) {
-			prev += v
+		if math.IsNaN(v) { // the bar is na, the total carries on
+			m.buf[o][m.i] = prev
+			return nan
 		}
-		m.regs[o] = prev
+		prev += v
+		m.buf[o][m.i] = prev
 		return prev
 	})
 }
 
 func (c *compiler) allTime(src cx, f func(a, b float64) float64) cx {
-	o := c.previousSlot()
+	hist := c.inBlock(src)
+	o := c.newBuf(false)
 	return numX(func(m *Machine) float64 {
 		v := src.f(m)
-		if m.i > 0 && !math.IsNaN(m.history(o, 1)) {
-			if math.IsNaN(v) {
-				v = m.history(o, 1)
-			} else {
-				v = f(v, m.history(o, 1))
+		prev := nan
+		if m.i > 0 && !math.IsNaN(m.buf[o][m.i-1]) {
+			prev = m.buf[o][m.i-1]
+		} else if hist != nil { // likewise: the bars it did not run on are read too
+			for k := m.i; k > 0; k-- {
+				if x := hist(m, k); !math.IsNaN(x) {
+					if math.IsNaN(prev) {
+						prev = x
+					} else {
+						prev = f(x, prev)
+					}
+				}
 			}
 		}
-		m.regs[o] = v
+		if !math.IsNaN(prev) {
+			if math.IsNaN(v) {
+				v = prev
+			} else {
+				v = f(v, prev)
+			}
+		}
+		m.buf[o][m.i] = v
 		return v
 	})
 }
@@ -1084,9 +1622,13 @@ func (c *compiler) cross(a []cx, x *callX, f func(now, before float64) bool) (cx
 	}
 	ra, ba := c.record(a[0])
 	rb, bb := c.record(a[1])
+	ha, hb := c.inBlock(a[0]), c.inBlock(a[1])
 	return numX(func(m *Machine) float64 {
 		p := ra(m) - rb(m)
 		q := past(m, ba, 1) - past(m, bb, 1)
+		if ha != nil && hb != nil && math.IsNaN(q) { // the bar before, which it may not have run on
+			q = ha(m, 1) - hb(m, 1)
+		}
 		if math.IsNaN(p) || math.IsNaN(q) {
 			return 0
 		}
@@ -1099,6 +1641,7 @@ func (c *compiler) trend(a []cx, x *callX, sign float64) (cx, error) {
 		return cx{}, err
 	}
 	rec, b := c.record(a[0])
+	hist := c.inBlock(a[0])
 	return numX(func(m *Machine) float64 {
 		v := rec(m)
 		n := length(a[1].f(m))
@@ -1106,7 +1649,11 @@ func (c *compiler) trend(a []cx, x *callX, sign float64) (cx, error) {
 			return 0
 		}
 		for k := 1; k <= n; k++ {
-			if (v-past(m, b, k))*sign <= 0 {
+			old := past(m, b, k)
+			if hist != nil {
+				old = hist(m, k)
+			}
+			if (v-old)*sign <= 0 {
 				return 0
 			}
 		}
@@ -1125,10 +1672,11 @@ func (c *compiler) pivot(a []cx, x *callX, def string, sign float64) (cx, error)
 		return cx{}, errAt(x.t, "%s 少了参数", x.fn)
 	}
 	rec, b := c.record(src)
+	hist := c.inBlock(src)
 	return numX(func(m *Machine) float64 {
 		rec(m)
 		l, r := length(left.f(m)), length(right.f(m))
-		w := win(m, b, l+r+1)
+		w := window(m, hist, b, l+r+1)
 		if w == nil {
 			return nan
 		}
@@ -1149,7 +1697,7 @@ func (c *compiler) pivot(a []cx, x *callX, def string, sign float64) (cx, error)
 // trading day, or the bars anchor holds on, on; with a multiplier, that
 // and the bands that many standard deviations above and below it.
 func (c *compiler) vwap(src, anchor, mult cx) cx {
-	pv, vv, p2 := c.previousSlot(), c.previousSlot(), c.previousSlot()
+	pv, vv, p2 := c.newBuf(false), c.newBuf(false), c.newBuf(false)
 	calc := func(m *Machine) (float64, float64) {
 		p, v := src.f(m), m.bars[m.i].V
 		start := m.i == 0
@@ -1160,9 +1708,9 @@ func (c *compiler) vwap(src, anchor, mult cx) cx {
 		}
 		a, b, s := p*v, v, p*p*v
 		if !start {
-			a, b, s = a+m.history(pv, 1), b+m.history(vv, 1), s+m.history(p2, 1)
+			a, b, s = a+m.buf[pv][m.i-1], b+m.buf[vv][m.i-1], s+m.buf[p2][m.i-1]
 		}
-		m.regs[pv], m.regs[vv], m.regs[p2] = a, b, s
+		m.buf[pv][m.i], m.buf[vv][m.i], m.buf[p2][m.i] = a, b, s
 		if b == 0 {
 			return nan, nan
 		}
@@ -1187,15 +1735,8 @@ func (m *Machine) tick() float64 {
 }
 
 func (m *Machine) dayOf(t int64) int64 {
-	root := m.root()
-	root.usedDay = true
 	if m.env.DayOf != nil {
-		day := m.env.DayOf(t)
-		if root.tradingDays == nil {
-			root.tradingDays = map[int64]int64{}
-		}
-		root.tradingDays[t] = day
-		return day
+		return m.env.DayOf(t)
 	}
 	return time.UnixMilli(t).In(m.env.Loc).Truncate(24 * time.Hour).UnixMilli()
 }
@@ -1330,17 +1871,55 @@ func timePart(t time.Time, part string) float64 {
 }
 
 func compileTimestamp(c *compiler, a []cx, x *callX) (cx, error) {
-	if given(a[0]) && a[0].k == kStr {
-		return cx{}, errAt(x.t, "OpenBar 的 timestamp 不支持时区参数")
+	var tz, y, mo, d, h, mi, s cx
+	switch {
+	case given(a[0]) && a[0].k == kStr && (!given(a[1]) || a[1].k == kStr):
+		// timestamp("2020-01-01") and timestamp("2020-01-01", "12:30:00").
+		date := a[0]
+		var clock cx
+		if given(a[1]) {
+			clock = a[1]
+		}
+		return numX(func(m *Machine) float64 {
+			return pineDate(date.s(m), textAt(clock, m), m.env.Loc)
+		}), nil
+	case given(a[0]) && a[0].k == kStr: // timestamp("UTC", year, month, …)
+		tz, y, mo, d, h, mi, s = a[0], a[1], a[2], a[3], a[4], a[5], a[6]
+	case given(a[0]): // timestamp(year, month, …), before the time zone was one
+		y, mo, d, h, mi, s = a[0], a[1], a[2], a[3], a[4], a[5]
+	default: // by name
+		y, mo, d, h, mi, s = a[1], a[2], a[3], a[4], a[5], a[6]
 	}
-	if err := need(x, a, []string{"year", "month", "day"}, "year", "month", "day"); err != nil {
-		return cx{}, err
+	if !given(y) || !given(mo) || !given(d) {
+		return cx{}, errAt(x.t, "timestamp 少了 year、month、day")
 	}
-	h, mi, s := or(a[3], 0), or(a[4], 0), or(a[5], 0)
+	h, mi, s = or(h, 0), or(mi, 0), or(s, 0)
 	return numX(func(m *Machine) float64 {
-		t := time.Date(int(a[0].f(m)), time.Month(int(a[1].f(m))), int(a[2].f(m)), int(h.f(m)), int(mi.f(m)), int(s.f(m)), 0, m.env.Loc)
+		loc := m.env.Loc
+		if given(tz) {
+			loc = pineLoc(tz.s(m), loc)
+		}
+		t := time.Date(int(y.f(m)), time.Month(int(mo.f(m))), int(d.f(m)), int(h.f(m)), int(mi.f(m)), int(s.f(m)), 0, loc)
 		return float64(t.UnixMilli())
 	}), nil
+}
+
+// pineDate reads the date and time text timestamp() takes, in the forms
+// TradingView writes them, and is na for text it does not know.
+func pineDate(date, clock string, loc *time.Location) float64 {
+	s := strings.TrimSpace(date)
+	if clock = strings.TrimSpace(clock); clock != "" && !strings.ContainsAny(s, "T ") {
+		s += "T" + clock
+	}
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
+			return float64(t.UnixMilli())
+		}
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil { // a zone in the text wins
+		return float64(t.UnixMilli())
+	}
+	return nan
 }
 
 func strFn(f func(string) string) *bfn {

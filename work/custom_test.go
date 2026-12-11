@@ -224,13 +224,13 @@ func TestImportFromTheClipboard(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "双均线交叉 2.pine")); err != nil {
 		t.Fatal(err)
 	}
-	clip = "indicator(\"x\")\nplot(request.security(\"AAPL\", \"D\", close))"
+	clip = "indicator(\"x\")\nplot(no.such.function(close))"
 	a.importClipboard()
-	if a.ed == nil || a.ed.key != "" || !strings.Contains(a.ed.st.Buffer.String(), "request.security") {
+	if a.ed == nil || a.ed.key != "" || !strings.Contains(a.ed.st.Buffer.String(), "no.such.function") {
 		t.Fatal("the editor did not open on the script that does not run")
 	}
 	a.ed.check()
-	if !strings.Contains(a.ed.err, "第 2 行") || !strings.Contains(a.ed.err, "别的品种") {
+	if !strings.Contains(a.ed.err, "第 2 行") || !strings.Contains(a.ed.err, "不认识") {
 		t.Fatalf("editor's error %q", a.ed.err)
 	}
 }
@@ -362,8 +362,8 @@ plot(close)
 		if a.ed == nil || a.indList {
 			t.Fatalf("the editor did not open from the list: editor %v, list %v", a.ed != nil, a.indList)
 		}
-		if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "第 4 行：OpenBar 还不画 plotcandle") }) {
-			t.Fatalf("no warning with its line in %q", tt.Texts())
+		if slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "plotcandle") }) {
+			t.Fatalf("plotcandle warned: %q", tt.Texts())
 		}
 		if slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "line.") }) {
 			t.Fatalf("line(na) warned: %q", tt.Texts())

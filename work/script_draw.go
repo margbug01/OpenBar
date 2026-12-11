@@ -182,6 +182,9 @@ func scriptRangeFor(ind *indicator, k *indKind, s *series, from, to int, lo, hi 
 	}
 	sc := k.script
 	for j, pl := range sc.Plots {
+		if pl.Candle > 0 {
+			continue // drawn as a candle, its range taken from all four series
+		}
 		if plotOff(ind, k, s, j) || j >= len(s.out) || onCandles(k.pane, pl.ForceOverlay) != main {
 			continue
 		}
@@ -196,6 +199,17 @@ func scriptRangeFor(ind *indicator, k *indKind, s *series, from, to int, lo, hi 
 		}
 		if seen && (pl.Style == pine.StyleHistogram || pl.Style == pine.StyleColumns || pl.Style == pine.StyleArea || pl.Style == pine.StyleAreaBr) {
 			lo, hi = min(lo, pl.Histbase), max(hi, pl.Histbase)
+		}
+	}
+	// A candle's high and low set the range; its open and close lie within.
+	for _, cl := range sc.Candles {
+		if onCandles(k.pane, cl.ForceOverlay) != main || !s.shows(fmt.Sprintf("plot:%d", cl.Open), pine.DisplayPane) {
+			continue
+		}
+		hiVals, loVals := s.out[cl.High], s.out[cl.Low]
+		i0, i1 := max(from, firstShown(s.vm, fmt.Sprintf("plot:%d", cl.Open))), min(to, len(hiVals)-1)
+		for i := i0; i <= i1; i++ {
+			lo, hi = min(lo, loVals[i]), max(hi, hiVals[i])
 		}
 	}
 	for j := range sc.Hlines {
@@ -319,6 +333,9 @@ func (a *application) drawScript(cv canvas, ind *indicator, k *indKind, s *serie
 	// The bars and areas first, behind the lines, which they would cut.
 	for pass := 0; pass < 2; pass++ {
 		for j, pl := range sc.Plots {
+			if pl.Candle > 0 {
+				continue
+			}
 			if plotOff(ind, k, s, j) || j >= len(s.out) || !cv.holds(pl.ForceOverlay) {
 				continue
 			}
@@ -328,6 +345,13 @@ func (a *application) drawScript(cv canvas, ind *indicator, k *indKind, s *serie
 			}
 			a.drawPlot(cv, ind, k, s, j, pl)
 		}
+	}
+	for j, cl := range sc.Candles {
+		key := fmt.Sprintf("plot:%d", cl.Open)
+		if !s.shows(key, pine.DisplayPane) || !cv.holds(cl.ForceOverlay) {
+			continue
+		}
+		drawCandles(cv, s, j, cl)
 	}
 	for j, sh := range sc.Shapes {
 		if key := fmt.Sprintf("shape:%d", j); ind.itemHidden(key) || s.off(key) || !cv.holds(sh.ForceOverlay) {
@@ -1490,5 +1514,47 @@ func drawShape(p *ui.Painter, style int, char string, x, y, sz float32, c, textC
 	default: // xcross
 		p.Line(x-h, y-h, x+h, y+h, max(sz/6, 1.5), c)
 		p.Line(x-h, y+h, x+h, y-h, max(sz/6, 1.5), c)
+	}
+}
+
+// drawCandles marks the bars with a candle: a body between open and close,
+// a wick through high and low. A plotbar is a vertical line with two ticks.
+func drawCandles(cv canvas, s *series, group int, cl pine.Candle) {
+	p := cv.p
+	o, h, l, c := s.out[cl.Open], s.out[cl.High], s.out[cl.Low], s.out[cl.Close]
+	body, wick, border := s.vm.PlotColors[cl.Body], s.vm.PlotColors[cl.Wick], s.vm.PlotColors[cl.Border]
+	i0, i1 := barSpan(len(o), cv.from, cv.to, 0)
+	i0 = max(i0, firstShown(s.vm, fmt.Sprintf("plot:%d", cl.Open)))
+	bw := max(cv.bw*0.7, cv.px)
+	for i := i0; i <= i1; i++ {
+		if math.IsNaN(o[i]) || math.IsNaN(h[i]) || math.IsNaN(l[i]) || math.IsNaN(c[i]) {
+			continue
+		}
+		bc, ok := toColor(body[i])
+		if !ok {
+			continue
+		}
+		xc := cv.mid(cv.x(i))
+		yh, yl, yo, yc := cv.y(h[i]), cv.y(l[i]), cv.y(o[i]), cv.y(c[i])
+		wc, ok := toColor(wick[i])
+		if !ok {
+			wc = bc
+		}
+		// the wick, from high to low
+		p.Line(xc, yh, xc, yl, cv.px, wc)
+		if cl.Bar {
+			// a bar's ticks: left at the close, right at the open
+			p.Line(xc-bw/2, yc, xc, yc, cv.px, bc)
+			p.Line(xc, yo, xc+bw/2, yo, cv.px, bc)
+			continue
+		}
+		top, bot := min(yo, yc), max(yo, yc)
+		p.Fill(ui.Rect{X: xc - bw/2, Y: top, W: bw, H: max(bot-top, cv.px)}, bc, 0)
+		if ec, ok := toColor(border[i]); ok {
+			p.Line(xc-bw/2, top, xc+bw/2, top, cv.px, ec)
+			p.Line(xc-bw/2, bot, xc+bw/2, bot, cv.px, ec)
+			p.Line(xc-bw/2, top, xc-bw/2, bot, cv.px, ec)
+			p.Line(xc+bw/2, top, xc+bw/2, bot, cv.px, ec)
+		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"candle/lang"
 )
@@ -18,7 +17,7 @@ type vkind uint8
 const (
 	kFloat   vkind = iota // numbers, bools (1, 0), colors (packed RGBA) and ids
 	kStr                  // strings
-	kTuple                // [a, b, …] of floats
+	kTuple                // [a, b, …], of numbers or of text
 	kVoid                 // what plot's siblings that give nothing give
 	kPlot                 // a plot, for fill
 	kHline                // a level, for fill
@@ -27,15 +26,16 @@ const (
 
 // cx is a compiled expression.
 type cx struct {
-	histSlot int // local register plus one, for compile-time lookback tracking
-	k        vkind
-	f        func(m *Machine) float64
-	s        func(m *Machine) string
-	tu       func(m *Machine) []float64
-	n        int   // a tuple's size
-	refs     []ref // what a tuple's numbers refer to, by place
-	tok      token
-	hist     func(m *Machine, k int) float64 // the value k bars back, for x[k], when it has one of its own
+	k     vkind
+	f     func(m *Machine) float64
+	s     func(m *Machine) string
+	tu    func(m *Machine) []float64 // a tuple's numbers, when every place is one
+	parts func(m *Machine) []cx      // a tuple's values, by place
+	n     int                        // a tuple's size
+	refs  []ref                      // what a tuple's numbers refer to, by place
+	kinds []vkind                    // what a tuple's places are, as it compiles
+	tok   token
+	hist  func(m *Machine, k int) float64 // the value k bars back, for x[k], when it has one of its own
 
 	konst       bool // known as it compiles: kv or ks
 	kv          float64
@@ -57,11 +57,15 @@ type ref struct {
 	arr  bool
 	elem string // as written, as float or line; "" when not followed
 	obj  string
+	en   string // the enum a number is a member of
+	mat  bool   // the number is a matrix's id
+	mp   bool   // the number is a map's id
 }
 
 // or is r, with what it does not know taken from o.
 func (r ref) or(o ref) ref {
-	return ref{arr: r.arr || o.arr, elem: cmp.Or(r.elem, o.elem), obj: cmp.Or(r.obj, o.obj)}
+	return ref{arr: r.arr || o.arr, elem: cmp.Or(r.elem, o.elem), obj: cmp.Or(r.obj, o.obj),
+		en: cmp.Or(r.en, o.en), mat: r.mat || o.mat, mp: r.mp || o.mp}
 }
 
 // elemRef is what an element of the array r refers to.
@@ -95,6 +99,7 @@ type variable struct {
 	// GREEN = #089981: where it is used it is that constant, so that it can
 	// be an input's default or one of its options.
 	konst       *cx
+	hist        func(m *Machine, k int) float64 // a parameter's past: its argument's
 	hasInputSrc bool
 	inputSrc    int
 	init        expr // immutable top-level expression, for request.security
@@ -119,11 +124,13 @@ type compiler struct {
 	funcs   map[string]*funcS
 	methods map[string][]*funcS // by name, of each type they are of
 	types   map[string]*udt
+	enums   map[string]*enumType
 	held    []*variable // the vars of numbers: what they hold lives on to the next bar
 	global  *scope
 	depth   int  // functions being inlined
 	local   int  // blocks of if, for, switch and functions the code is in
 	loops   int  // loops the code is in
+	nest    int  // expressions being compiled inside others, to stop a stack overflow
 	lazy    bool // and and or skip their right side when the left decides, as in version 6
 	hint    string
 	version int
@@ -138,43 +145,64 @@ type compiler struct {
 
 var versionRE = regexp.MustCompile(`//\s*@version\s*=\s*(\d+)`)
 
-// CompileLazy validates the source and keeps its public declarations available
-// to the indicator picker. The executable is compiled once on first use.
-func CompileLazy(src string) (*Script, error) {
-	s, err := Compile(src)
-	if err != nil {
-		return nil, err
-	}
-	s.run = nil
-	s.slots = nil
-	s.uniformPlots = nil
-	s.plotColors = nil
-	s.arrSlots = nil
-	s.objSlots = nil
-	s.late = sync.OnceValue(func() *Script {
-		compiled, err := Compile(src)
-		if err != nil {
-			panic(err)
-		}
-		return compiled
-	})
-	return s, nil
+// LibraryResolver supplies Pine library source for an import path such as
+// user/Library/1. The caller owns storage and can keep this in memory.
+type LibraryResolver interface {
+	SourceForLibrary(path string) (string, bool)
 }
 
-// Compile reads a script.
+// Compile reads a script without resolving imports.
 func Compile(src string) (*Script, error) {
+	return CompileWithLibraries(src, nil)
+}
+
+// CompileWithLibraries reads a script and makes imported library functions
+// available under their import alias, for example lib.sma().
+func CompileWithLibraries(src string, resolver LibraryResolver) (*Script, error) {
 	body, err := parse(src)
 	if err != nil {
 		return nil, err
 	}
+	var imported []*funcS
+	for _, st := range body {
+		imp, ok := st.(*importS)
+		if !ok {
+			continue
+		}
+		if resolver == nil {
+			return nil, errAt(imp.t, "找不到库 %s", imp.path)
+		}
+		library, found := resolver.SourceForLibrary(imp.path)
+		if !found {
+			return nil, errAt(imp.t, "找不到库 %s", imp.path)
+		}
+		libBody, e := parse(library)
+		if e != nil {
+			return nil, e
+		}
+		for _, libSt := range libBody {
+			if f, ok := libSt.(*funcS); ok && !f.method {
+				copy := *f
+				copy.name = imp.alias + "." + f.name
+				imported = append(imported, &copy)
+			}
+		}
+	}
+	return compileBody(src, body, imported)
+}
+
+func compileBody(src string, body []stmt, imported []*funcS) (*Script, error) {
 	s := &Script{Precision: -1, Format: "inherit", MaxLabels: defaultObjects, MaxLines: defaultObjects, MaxBoxes: defaultObjects, MaxPolylines: defaultObjects, src: src}
 	if v := versionRE.FindStringSubmatch(src); v != nil {
 		s.Version, _ = strconv.Atoi(v[1])
 	}
-	c := &compiler{s: s, funcs: map[string]*funcS{}, methods: map[string][]*funcS{}, types: map[string]*udt{},
+	c := &compiler{s: s, funcs: map[string]*funcS{}, methods: map[string][]*funcS{}, types: map[string]*udt{}, enums: map[string]*enumType{},
 		global: &scope{vars: map[string]*variable{}}, lazy: s.Version >= 6, version: s.Version}
 	for name, f := range preludeFuncs() {
 		c.funcs[name] = f
+	}
+	for _, f := range imported {
+		c.funcs[f.name] = f
 	}
 	for _, st := range body { // functions and types can be used before they are defined
 		switch st := st.(type) {
@@ -185,15 +213,27 @@ func Compile(src string) (*Script, error) {
 				c.funcs[st.name] = st
 			}
 		case *typeS:
-			if c.types[st.name] != nil {
+			if c.types[st.name] != nil || c.enums[st.name] != nil {
 				return nil, errAt(st.t, "类型 %s 已经定义过了", st.name)
 			}
 			c.types[st.name] = &udt{name: st.name}
+		case *enumS:
+			if c.types[st.name] != nil || c.enums[st.name] != nil {
+				return nil, errAt(st.t, "类型 %s 已经定义过了", st.name)
+			}
+			c.enums[st.name] = &enumType{name: st.name}
 		}
 	}
 	for _, st := range body {
 		if ts, ok := st.(*typeS); ok {
 			if err := c.declareType(ts); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, st := range body {
+		if es, ok := st.(*enumS); ok {
+			if err := c.declareEnum(es); err != nil {
 				return nil, err
 			}
 		}
@@ -210,18 +250,11 @@ func Compile(src string) (*Script, error) {
 	return s, nil
 }
 
-// A direct plot statement runs on every bar, even when its value is na.
-func (c *compiler) directPlot(x expr, v cx) {
-	if call, ok := x.(*callX); ok && call.fn == "plot" && v.k == kPlot && !c.s.Plots[v.id].Dynamic {
-		c.s.uniformPlots[v.id] = true
-	}
-}
-
 // finish notes the var buffers whose arrays and objects live on.
 func (c *compiler) finish() {
 	for _, v := range c.held {
 		switch {
-		case v.arr:
+		case v.arr, v.mat, v.mp:
 			c.s.arrSlots = append(c.s.arrSlots, v.slot)
 		case v.obj == objPoint || c.types[v.obj] != nil:
 			c.s.objSlots = append(c.s.objSlots, v.slot)
@@ -229,28 +262,9 @@ func (c *compiler) finish() {
 	}
 }
 
-func (c *compiler) previousSlot() int { return c.slot(1, false) }
-
-func (c *compiler) newLocal(carry bool) int {
-	if carry {
-		return c.slot(1, true)
-	}
-	return c.slot(0, false)
-}
-
-func (c *compiler) requireHistory(slot int, off cx) {
-	k := -1
-	if off.konst && off.kv >= 0 && off.kv < math.MaxInt {
-		k = int(off.kv)
-	}
-	if prev := c.s.slots[slot].lookback; prev >= 0 && (k < 0 || k > prev) {
-		c.s.slots[slot].lookback = k
-	}
-}
-
-func (c *compiler) slot(lookback int, carry bool) int {
-	c.s.slots = append(c.s.slots, slotLayout{lookback, carry})
-	return len(c.s.slots) - 1
+func (c *compiler) newBuf(carry bool) int {
+	c.s.carry = append(c.s.carry, carry)
+	return len(c.s.carry) - 1
 }
 
 func (c *compiler) newStr() int {
@@ -311,29 +325,50 @@ func (c *compiler) blockValue(body []stmt, sc *scope) ([]func(*Machine), cx, err
 func (c *compiler) value(x expr, sc *scope) (cx, error) {
 	if tu, ok := x.(*tupleX); ok {
 		parts := make([]cx, len(tu.xs))
+		kinds := make([]vkind, len(tu.xs))
+		refs := make([]ref, len(tu.xs))
+		numbers := true
 		for i, e := range tu.xs {
 			v, err := c.expr(e, sc)
 			if err != nil {
 				return cx{}, err
 			}
-			if v.k != kFloat {
-				return cx{}, errAt(e.at(), "[ ] 里只能放数值")
+			if v.k != kFloat && v.k != kStr {
+				return cx{}, errAt(e.at(), "[ ] 里只能是数值或文字")
 			}
-			parts[i] = v
+			parts[i], kinds[i], refs[i] = v, v.k, v.ref
+			numbers = numbers && v.k == kFloat
 		}
-		refs := make([]ref, len(parts))
-		for i, p := range parts {
-			refs[i] = p.ref
-		}
-		return cx{k: kTuple, n: len(parts), refs: refs, tok: tu.t, tu: func(m *Machine) []float64 {
-			out := make([]float64, len(parts))
-			for i, p := range parts {
-				out[i] = p.f(m)
+		out := cx{k: kTuple, n: len(parts), refs: refs, kinds: kinds, tok: tu.t,
+			parts: func(*Machine) []cx { return parts }}
+		if numbers {
+			out.tu = func(m *Machine) []float64 {
+				out := make([]float64, len(parts))
+				for i, p := range parts {
+					out[i] = p.f(m)
+				}
+				return out
 			}
-			return out
-		}}, nil
+		}
+		return out, nil
 	}
 	return c.expr(x, sc)
+}
+
+// tupleVals reads a tuple's places, a numeric one made of constants.
+func tupleVals(v cx, m *Machine) []cx {
+	if v.parts != nil {
+		return v.parts(m)
+	}
+	if v.tu == nil {
+		return make([]cx, v.n)
+	}
+	vals := v.tu(m)
+	out := make([]cx, len(vals))
+	for i, x := range vals {
+		out[i] = konstX(x)
+	}
+	return out
 }
 
 func truth(v float64) bool { return v != 0 && !math.IsNaN(v) }
@@ -347,6 +382,8 @@ func boolF(b bool) float64 {
 
 func (c *compiler) stmt(st stmt, sc *scope) (func(*Machine), error) {
 	switch st := st.(type) {
+	case *importS:
+		return nil, nil
 	case *funcS:
 		if c.local > 0 || c.depth > 0 {
 			return nil, errAt(st.t, "函数只能在最外层定义")
@@ -357,12 +394,16 @@ func (c *compiler) stmt(st stmt, sc *scope) (func(*Machine), error) {
 			return nil, errAt(st.t, "type 只能在最外层定义")
 		}
 		return nil, c.defineType(st, sc)
+	case *enumS:
+		if c.local > 0 || c.depth > 0 {
+			return nil, errAt(st.t, "enum 只能在最外层定义")
+		}
+		return nil, nil // its members are read as they compile, see declareEnum
 	case *exprS:
 		v, err := c.expr(st.x, sc)
 		if err != nil {
 			return nil, err
 		}
-		c.directPlot(st.x, v)
 		switch v.k {
 		case kFloat, kPlot, kHline, kVoid:
 			if v.f == nil {
@@ -372,6 +413,9 @@ func (c *compiler) stmt(st stmt, sc *scope) (func(*Machine), error) {
 		case kStr:
 			return func(m *Machine) { v.s(m) }, nil
 		case kTuple:
+			if v.parts != nil {
+				return func(m *Machine) { v.parts(m) }, nil
+			}
 			return func(m *Machine) { v.tu(m) }, nil
 		}
 		return nil, nil
@@ -388,7 +432,9 @@ func (c *compiler) stmt(st stmt, sc *scope) (func(*Machine), error) {
 		if v.n != len(st.names) {
 			return nil, errAt(st.t, "右边有 %d 个值，左边是 %d 个变量", v.n, len(st.names))
 		}
+		// A place may be text as well as a number, as [name, color] = f().
 		slots := make([]int, len(st.names))
+		text := make([]bool, len(st.names))
 		for i, n := range st.names {
 			if n.text == "_" {
 				slots[i] = -1
@@ -397,17 +443,28 @@ func (c *compiler) stmt(st stmt, sc *scope) (func(*Machine), error) {
 			if _, ok := sc.vars[n.text]; ok {
 				return nil, errAt(n, "%s 已经声明过了，要改它的值请用 :=", n.text)
 			}
-			slots[i] = c.newLocal(false)
+			if i < len(v.kinds) && v.kinds[i] == kStr {
+				text[i] = true
+				slots[i] = c.newStr()
+				sc.vars[n.text] = &variable{k: kStr, slot: slots[i], tok: n}
+				continue
+			}
+			slots[i] = c.newBuf(false)
 			sc.vars[n.text] = &variable{k: kFloat, slot: slots[i], tok: n}
 			if i < len(v.refs) {
 				sc.vars[n.text].ref = v.refs[i]
 			}
 		}
 		return func(m *Machine) {
-			vals := v.tu(m)
+			vals := tupleVals(v, m)
 			for i, s := range slots {
-				if s >= 0 {
-					m.regs[s] = vals[i]
+				if s < 0 || i >= len(vals) {
+					continue
+				}
+				if text[i] {
+					m.str[s] = vals[i].s(m)
+				} else {
+					m.buf[s][m.i] = vals[i].f(m)
 				}
 			}
 		}, nil
@@ -506,38 +563,40 @@ func (c *compiler) decl(st *declS, sc *scope) (func(*Machine), error) {
 	case kVoid, kMissing:
 		return nil, errAt(st.t, "右边没有值")
 	case kPlot, kHline: // p = plot(…), for fill: the name stands for the plot
-		c.directPlot(st.x, v)
 		sc.vars[st.name] = &variable{k: v.k, slot: v.id, tok: st.t}
 		return func(m *Machine) { v.f(m) }, nil
 	case kStr:
 		slot := c.newStr()
 		sc.vars[st.name] = &variable{k: kStr, slot: slot, simple: v.simple && st.mode == "", tok: st.t, konst: konst, init: initExpr}
 		if st.mode != "" {
-			init := c.newLocal(true)
+			init := c.newBuf(true)
 			return func(m *Machine) {
-				if m.regs[init] != 1 {
-					m.regs[init] = 1
+				if m.buf[init][m.i] != 1 {
+					m.buf[init][m.i] = 1
 					m.str[slot] = v.s(m)
 				}
 			}, nil
 		}
 		return func(m *Machine) { m.str[slot] = v.s(m) }, nil
 	}
-	slot := c.newLocal(st.mode != "")
+	if st.mode == "varip" {
+		c.warn(st.t, "OpenBar 没有逐 tick 的数据，varip 会按 var 处理")
+	}
+	slot := c.newBuf(st.mode != "")
 	vr := &variable{k: kFloat, slot: slot, simple: v.simple && st.mode == "", ref: v.ref, tok: st.t, konst: konst,
 		hasInputSrc: v.hasInputSrc && st.mode == "", inputSrc: v.inputSrc, init: initExpr}
 	sc.vars[st.name] = vr
 	if st.mode != "" {
 		c.held = append(c.held, vr)
-		init := c.newLocal(true)
+		init := c.newBuf(true)
 		return func(m *Machine) {
-			if m.regs[init] != 1 {
-				m.regs[init] = 1
-				m.regs[slot] = v.f(m)
+			if m.buf[init][m.i] != 1 {
+				m.buf[init][m.i] = 1
+				m.buf[slot][m.i] = v.f(m)
 			}
 		}, nil
 	}
-	return func(m *Machine) { m.regs[slot] = v.f(m) }, nil
+	return func(m *Machine) { m.buf[slot][m.i] = v.f(m) }, nil
 }
 
 func (c *compiler) assign(st *assignS, sc *scope) (func(*Machine), error) {
@@ -588,9 +647,9 @@ func (c *compiler) assign(st *assignS, sc *scope) (func(*Machine), error) {
 	vr.ref = vr.ref.or(v.ref)
 	op := arith(st.op[:1])
 	if st.op == ":=" {
-		return func(m *Machine) { m.regs[slot] = v.f(m) }, nil
+		return func(m *Machine) { m.buf[slot][m.i] = v.f(m) }, nil
 	}
-	return func(m *Machine) { m.regs[slot] = op(m.regs[slot], v.f(m)) }, nil
+	return func(m *Machine) { m.buf[slot][m.i] = op(m.buf[slot][m.i], v.f(m)) }, nil
 }
 
 func arith(op string) func(a, b float64) float64 {
@@ -638,7 +697,7 @@ func (c *compiler) forStmt(st *forS, sc *scope) (func(*Machine), error) {
 		return nil, errAt(st.t, "for 的起止要是数")
 	}
 	inner := &scope{parent: sc, vars: map[string]*variable{}}
-	slot := c.newLocal(false)
+	slot := c.newBuf(false)
 	inner.vars[st.v] = &variable{k: kFloat, slot: slot, tok: st.t}
 	c.local++
 	c.loops++
@@ -667,7 +726,7 @@ func (c *compiler) forStmt(st *forS, sc *scope) (func(*Machine), error) {
 		for v := a; step > 0 && v <= b || step < 0 && v >= b; v += step {
 			m.loop(n)
 			n++
-			m.regs[slot] = v
+			m.buf[slot][m.i] = v
 			runBlock(m, body)
 			if m.jump == jumpBreak {
 				m.jump = 0
@@ -679,7 +738,16 @@ func (c *compiler) forStmt(st *forS, sc *scope) (func(*Machine), error) {
 }
 
 // expr compiles an expression that gives one value.
+// maxNest is how deep an expression may be compiled: a long sum counts one
+// level per term, and 200000 of them would run the process out of stack.
+const maxNest = 500
+
 func (c *compiler) expr(x expr, sc *scope) (cx, error) {
+	c.nest++
+	defer func() { c.nest-- }()
+	if c.nest > maxNest {
+		return cx{}, errAt(x.at(), "表达式套了 %d 层以上，OpenBar 停下了", maxNest)
+	}
 	v, err := c.expr1(x, sc)
 	if err != nil {
 		return v, err
@@ -977,22 +1045,39 @@ func branches(t token, conds []cx, blocks [][]func(*Machine), vals []cx, els []f
 		return cx{k: kStr, s: func(m *Machine) string { return at(pick(m)).s(m) }}, nil
 	case kTuple:
 		n := 0
+		var kinds []vkind
+		mixed := false
 		for _, v := range all {
 			if v.k == kTuple {
 				n = v.n
+				if v.kinds != nil {
+					kinds = v.kinds
+				}
+				mixed = mixed || v.parts != nil && v.tu == nil
 			}
 		}
-		return cx{k: kTuple, n: n, tu: func(m *Machine) []float64 {
+		out := cx{k: kTuple, n: n, kinds: kinds}
+		out.parts = func(m *Machine) []cx {
 			v := at(pick(m))
 			if v.k != kTuple {
-				out := make([]float64, n)
-				for i := range out {
-					out[i] = math.NaN()
-				}
-				return out
+				return make([]cx, n)
 			}
-			return v.tu(m)
-		}}, nil
+			return tupleVals(v, m)
+		}
+		if !mixed {
+			out.tu = func(m *Machine) []float64 {
+				v := at(pick(m))
+				if v.k != kTuple {
+					vals := make([]float64, n)
+					for i := range vals {
+						vals[i] = math.NaN()
+					}
+					return vals
+				}
+				return v.tu(m)
+			}
+		}
+		return out, nil
 	}
 	out := numX(func(m *Machine) float64 {
 		v := at(pick(m))
@@ -1071,9 +1156,6 @@ func (c *compiler) index(x *indexX, sc *scope) (cx, error) {
 		return cx{}, errAt(x.t, "历史引用不能是负数")
 	}
 	hist := base.hist
-	if base.histSlot > 0 {
-		c.requireHistory(base.histSlot-1, off)
-	}
 	if base.konst { // a constant was the same on every bar before
 		kv := base.kv
 		hist = func(m *Machine, k int) float64 {
@@ -1084,15 +1166,14 @@ func (c *compiler) index(x *indexX, sc *scope) (cx, error) {
 		}
 	}
 	if hist == nil { // kept as it is worked out
-		buf := c.newLocal(false)
-		c.requireHistory(buf, off)
+		buf := c.newBuf(false)
 		eval := base.f
 		hist = func(m *Machine, k int) float64 {
-			m.regs[buf] = eval(m)
+			m.buf[buf][m.i] = eval(m)
 			if k > m.i {
 				return math.NaN()
 			}
-			return m.history(buf, k)
+			return m.buf[buf][m.i-k]
 		}
 	}
 	out := numX(func(m *Machine) float64 {
@@ -1112,7 +1193,7 @@ func bufHist(buf int) func(m *Machine, k int) float64 {
 		if k > m.i {
 			return math.NaN()
 		}
-		return m.history(buf, k)
+		return m.buf[buf][m.i-k]
 	}
 }
 
@@ -1131,20 +1212,16 @@ func (c *compiler) name(t token, sc *scope) (cx, error) {
 			return cx{k: v.k, id: v.slot}, nil
 		}
 		slot := v.slot
-		return cx{k: kFloat, simple: v.simple, ref: v.ref, f: func(m *Machine) float64 { return m.regs[slot] }, histSlot: slot + 1, hist: bufHist(slot)}, nil
+		hist := bufHist(slot)
+		if v.hist != nil { // a parameter's own past, which the buffer does not have
+			hist = v.hist
+		}
+		return cx{k: kFloat, simple: v.simple, ref: v.ref, f: func(m *Machine) float64 { return m.buf[slot][m.i] }, hist: hist}, nil
 	}
 	if v, ok, err := c.outerName(t); ok {
 		return v, err
 	}
 	if b, ok := builtinVars[t.text]; ok {
-		switch t.text {
-		case "last_bar_index", "last_bar_time":
-			c.s.globalTail = true
-		case "timenow":
-			c.s.wallClock = true
-		case "barstate.islastconfirmedhistory":
-			c.s.lastHistory = true
-		}
 		return b(c), nil
 	}
 	if b, ok := builtinVars["ta."+t.text]; ok && c.version < 5 { // version 4's names
@@ -1154,15 +1231,22 @@ func (c *compiler) name(t token, sc *scope) (cx, error) {
 		return cx{}, errAt(t, "%s 是函数，要加括号调用", t.text)
 	}
 	if head, path, ok := strings.Cut(t.text, "."); ok {
+		if e := c.enums[head]; e != nil { // Mode.up
+			v, ok := e.lookup(path)
+			if !ok {
+				return cx{}, errAt(t, "%s 里没有 %s", head, path)
+			}
+			out := konstX(v)
+			out.ref.en = e.name
+			out.tok = t
+			return out, nil
+		}
 		if sc.find(head) != nil { // p.price
 			recv, err := c.name(token{kind: tkIdent, text: head, start: t.start, end: t.start + len(head)}, sc)
 			if err != nil {
 				return cx{}, err
 			}
 			return c.fields(recv, path, t)
-		}
-		if skipped[head] { // a constant of what OpenBar skips
-			return naX, nil
 		}
 	}
 	return cx{}, errAt(t, "不认识 %s", t.text)
@@ -1223,15 +1307,18 @@ func (c *compiler) method(recv cx, name string, x *callX, sc *scope) (cx, error)
 	if recv.arr {
 		return c.arrayCall(name, &recv, x, sc)
 	}
+	if recv.mat || recv.mp {
+		return c.containerCall(name, &recv, x, sc)
+	}
 	raw, err := c.rawArgs(x, sc)
 	if err != nil {
 		return cx{}, err
 	}
 	// recv is worked out once, before the method: it is read twice when
 	// its kind shows only as it runs, and keep.shift() must shift once.
-	slot, eval := c.newLocal(false), recv.f
+	slot, eval := c.newBuf(false), recv.f
 	once := recv
-	once.f, once.hist, once.konst = func(m *Machine) float64 { return m.regs[slot] }, nil, false
+	once.f, once.hist, once.konst = func(m *Machine) float64 { return m.buf[slot][m.i] }, nil, false
 	var out cx
 	if recv.obj == objPoint {
 		out, err = c.pointCall(name, append([]argv{{v: once}}, raw...), x.t)
@@ -1242,10 +1329,10 @@ func (c *compiler) method(recv cx, name string, x *callX, sc *scope) (cx, error)
 		return out, err
 	}
 	if s := out.s; s != nil {
-		out.s = func(m *Machine) string { m.regs[slot] = eval(m); return s(m) }
+		out.s = func(m *Machine) string { m.buf[slot][m.i] = eval(m); return s(m) }
 	}
 	if f := out.f; f != nil {
-		out.f = func(m *Machine) float64 { m.regs[slot] = eval(m); return f(m) }
+		out.f = func(m *Machine) float64 { m.buf[slot][m.i] = eval(m); return f(m) }
 	}
 	return out, nil
 }
@@ -1320,11 +1407,26 @@ func (c *compiler) call(x *callX, sc *scope) (cx, error) {
 			return c.compileFill(x, sc)
 		}
 	case "request":
-		return cx{}, errAt(x.t, "OpenBar 还不支持 %s", x.fn)
+		if x.fn == "request.security_lower_tf" {
+			return c.securityLower(x, sc)
+		}
+		c.warn(x.t, "OpenBar 拿不到 %s 的数据，结果会是 na", x.fn)
+		return c.voidOrNa(x)
 	case "array":
 		return c.arrayCall(name, nil, x, sc)
 	case "matrix", "map":
-		return cx{}, errAt(x.t, "OpenBar 不支持 %s（矩阵、map）", x.fn)
+		// Pine allows both m.get(k) and map.get(m, k). In the second form
+		// the first argument is the container, so compile it as the receiver
+		// and pass the rest of the arguments to the method.
+		if len(x.args) > 0 {
+			first, err := c.expr(x.args[0].x, sc)
+			if err == nil && (ns == "map" && first.mp || ns == "matrix" && first.mat) {
+				sub := *x
+				sub.args = x.args[1:]
+				return c.containerCall(name, &first, &sub, sc)
+			}
+		}
+		return c.containerCall(x.fn, nil, x, sc)
 	}
 	b, ok := builtinFuncs[x.fn]
 	if !ok && c.version < 5 {
@@ -1339,12 +1441,7 @@ func (c *compiler) call(x *callX, sc *scope) (cx, error) {
 	}
 	if !ok {
 		switch x.fn {
-		case "library":
-			return cx{}, errAt(x.t, "这是%s脚本，OpenBar 只跑指标和策略", lang.T("库"))
-		case "max_bars_back", "plotcandle", "plotbar":
-			if x.fn == "plotcandle" || x.fn == "plotbar" {
-				c.warn(x.t, "OpenBar 还不画 %s，会被跳过", x.fn)
-			}
+		case "max_bars_back":
 			return cx{k: kVoid}, nil
 		}
 		return cx{}, errAt(x.t, "OpenBar 不认识函数 %s", x.fn)
@@ -1517,8 +1614,14 @@ func (c *compiler) inline(f *funcS, x *callX, sc *scope, recv *cx) (cx, error) {
 			binds[i] = bind{a, c.newStr()}
 			inner.vars[params[i]] = &variable{k: kStr, slot: binds[i].slot, simple: a.simple, konst: konst}
 		case kFloat:
-			binds[i] = bind{a, c.newLocal(false)}
-			inner.vars[params[i]] = &variable{k: kFloat, slot: binds[i].slot, simple: a.simple, ref: a.ref, konst: konst}
+			binds[i] = bind{a, c.newBuf(false)}
+			v := &variable{k: kFloat, slot: binds[i].slot, simple: a.simple, ref: a.ref, konst: konst}
+			if a.hist != nil && !c.reassigned(params[i]) {
+				// A parameter reads its argument's past: the buffer it is
+				// kept in has holes when the call runs only on some bars.
+				v.hist = a.hist
+			}
+			inner.vars[params[i]] = v
 		default:
 			return cx{}, errAt(a.tok, "这个参数要是数值或文字")
 		}
@@ -1536,7 +1639,7 @@ func (c *compiler) inline(f *funcS, x *callX, sc *scope, recv *cx) (cx, error) {
 			if b.v.k == kStr {
 				m.str[b.slot] = b.v.s(m)
 			} else {
-				m.regs[b.slot] = b.v.f(m)
+				m.buf[b.slot][m.i] = b.v.f(m)
 			}
 		}
 		runBlock(m, ss)
@@ -1545,7 +1648,14 @@ func (c *compiler) inline(f *funcS, x *callX, sc *scope, recv *cx) (cx, error) {
 	case kStr:
 		return cx{k: kStr, s: func(m *Machine) string { setup(m); return v.s(m) }}, nil
 	case kTuple:
-		return cx{k: kTuple, n: v.n, refs: v.refs, tu: func(m *Machine) []float64 { setup(m); return v.tu(m) }}, nil
+		out := cx{k: kTuple, n: v.n, refs: v.refs, kinds: v.kinds}
+		if v.parts != nil {
+			out.parts = func(m *Machine) []cx { setup(m); return v.parts(m) }
+		}
+		if v.tu != nil {
+			out.tu = func(m *Machine) []float64 { setup(m); return v.tu(m) }
+		}
+		return out, nil
 	case kFloat:
 		out := numX(func(m *Machine) float64 { setup(m); return v.f(m) })
 		out.ref = v.ref
@@ -1553,6 +1663,10 @@ func (c *compiler) inline(f *funcS, x *callX, sc *scope, recv *cx) (cx, error) {
 	}
 	return cx{k: kVoid, f: func(m *Machine) float64 { setup(m); return math.NaN() }}, nil
 }
+
+// voidOrNa is an unimplemented value that reads as na but can still be
+// plotted or used where a number is wanted.
+func (c *compiler) voidOrNa(*callX) (cx, error) { return naX, nil }
 
 func (c *compiler) warn(t token, format string, args ...any) {
 	e := errAt(t, format, args...)

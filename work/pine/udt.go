@@ -57,13 +57,28 @@ func (m *Machine) addInst(o inst) float64 {
 func (c *compiler) typeRef(typ string, t token) (r ref, str bool, err error) {
 	if elem, ok := strings.CutPrefix(typ, "array<"); ok {
 		elem = strings.TrimSuffix(elem, ">")
-		if elem == "string" {
-			return ref{}, false, errAt(t, "OpenBar 还不支持文字的数组")
-		}
 		if _, _, err := c.typeRef(elem, t); err != nil {
 			return ref{}, false, err
 		}
 		return ref{arr: true, elem: elem}, false, nil
+	}
+	if inner, ok := strings.CutPrefix(typ, "matrix<"); ok {
+		elem := strings.TrimSuffix(inner, ">")
+		if _, _, err := c.typeRef(elem, t); err != nil || elem != "float" && elem != "int" {
+			return ref{}, false, errAt(t, "矩阵的元素只能是 float 或 int")
+		}
+		return ref{mat: true, elem: elem}, false, nil
+	}
+	if inner, ok := strings.CutPrefix(typ, "map<"); ok {
+		parts := strings.Split(strings.TrimSuffix(inner, ">"), ",")
+		if len(parts) != 2 || parts[1] == "" {
+			return ref{}, false, errAt(t, "map 要写成 map<键类型,值类型>")
+		}
+		key, val := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		if key != "string" && key != "int" && key != "float" && key != "bool" || val != "float" && val != "int" && val != "string" && val != "bool" {
+			return ref{}, false, errAt(t, "map 的键要是 string、int、float 或 bool，值要是数值或文字")
+		}
+		return ref{mp: true, elem: key + "," + val}, false, nil
 	}
 	switch typ {
 	case "string":
@@ -72,6 +87,9 @@ func (c *compiler) typeRef(typ string, t token) (r ref, str bool, err error) {
 		return ref{}, false, nil
 	case objLabel, objLine, objBox, objLineFill, objPolyline, objTable, objPoint:
 		return ref{obj: typ}, false, nil
+	}
+	if c.enums[typ] != nil {
+		return ref{en: typ}, false, nil
 	}
 	if c.types[typ] == nil {
 		return ref{}, false, errAt(t, "不认识类型 %s", typ)
@@ -231,8 +249,7 @@ func (c *compiler) assignField(st *assignS, head, path string, sc *scope) (func(
 		add := st.op == "+="
 		return func(m *Machine) {
 			s := v.s(m)
-			h := id(m)
-			if o, ok := m.obj.udts.editable(h); ok {
+			if o, ok := m.obj.udts.get(id(m)); ok {
 				if add {
 					s = o.strs[f.at] + s
 				}
@@ -246,8 +263,7 @@ func (c *compiler) assignField(st *assignS, head, path string, sc *scope) (func(
 	op := arith(st.op[:1])
 	return func(m *Machine) {
 		x := v.f(m)
-		h := id(m)
-		if o, ok := m.obj.udts.editable(h); ok {
+		if o, ok := m.obj.udts.get(id(m)); ok {
 			if op != nil {
 				x = op(o.nums[f.at], x)
 			}
@@ -255,8 +271,6 @@ func (c *compiler) assignField(st *assignS, head, path string, sc *scope) (func(
 		}
 	}, nil
 }
-
-func cloneInst(v inst) inst { v.nums, v.strs = slices.Clone(v.nums), slices.Clone(v.strs); return v }
 
 // udtCall compiles u.new(…) and u.copy(p), or, of recv, an object of u,
 // recv.copy().

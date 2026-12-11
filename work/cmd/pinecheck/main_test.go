@@ -17,12 +17,12 @@ func TestExtractPineBlocks(t *testing.T) {
 }
 
 func TestCheckSnippetOKAndError(t *testing.T) {
-	bars := syntheticBars(100)
-	okRes := checkSnippet("//@version=5\nindicator(\"SMA\", overlay=true)\nplot(ta.sma(close, 14))\n", bars)
+	bars := syntheticBars(100, 3_600_000)
+	okRes := checkSnippet("//@version=5\nindicator(\"SMA\", overlay=true)\nplot(ta.sma(close, 14))\n", bars, 3_600_000)
 	if okRes.compileErr != nil || okRes.runErr != nil || okRes.plots != 1 {
 		t.Fatalf("expected OK with 1 plot, got: %+v", okRes)
 	}
-	badRes := checkSnippet("//@version=5\nindicator(\"Bad\")\nplot(nonexistent_fn(close))\n", bars)
+	badRes := checkSnippet("//@version=5\nindicator(\"Bad\")\nplot(nonexistent_fn(close))\n", bars, 3_600_000)
 	if badRes.compileErr == nil {
 		t.Fatalf("expected compile error, got: %+v", badRes)
 	}

@@ -145,7 +145,20 @@ type (
 		name   string
 		fields []typeField
 	}
+	enumS struct { // enum name and its members, each with a value or none
+		t       token
+		name    string
+		members []enumMember
+	}
 )
+
+// enumMember is one of an enum's members: its name, and the value it is
+// given, if any.
+type enumMember struct {
+	t    token
+	name string
+	def  expr
+}
 
 type paramX struct {
 	t   token
@@ -179,6 +192,20 @@ type parser struct {
 	ti    int
 	end   token // the end of the line being parsed, for errors
 	more  bool  // the line goes on, past a comma, with another statement: a = 0, b = 0
+	depth int   // expressions being parsed inside others, to stop a stack overflow
+}
+
+// maxDepth is how far brackets may nest: past that a script is not one a
+// person wrote, and the parser would run the process out of stack.
+const maxDepth = 200
+
+// enter counts one more nesting; the caller defers the leaving.
+func (p *parser) enter(t token) error {
+	p.depth++
+	if p.depth > maxDepth {
+		return errAt(t, "括号套了 %d 层以上，OpenBar 停下了", maxDepth)
+	}
+	return nil
 }
 
 func parse(src string) ([]stmt, error) {
@@ -303,10 +330,13 @@ func describe(t token) string {
 	return "「" + t.text + "」"
 }
 
-var unsupportedWords = map[string]string{
-	"import": "OpenBar 不支持 import 别的库",
-	"export": "OpenBar 不支持 export（库）",
-	"enum":   "OpenBar 不支持 enum",
+var unsupportedWords = map[string]string{}
+
+// importS names a library and the namespace alias its exported functions use.
+type importS struct {
+	t     token
+	path  string
+	alias string
 }
 
 // stmt parses a statement, from the parser's place in its line.
@@ -315,6 +345,43 @@ func (p *parser) stmt(level int) (stmt, error) {
 	if t.kind == tkIdent {
 		if msg, ok := unsupportedWords[t.text]; ok {
 			return nil, errAt(t, "%s", msg)
+		}
+		if t.text == "import" {
+			p.next()
+			parts := make([]string, 0, 3)
+			for len(parts) < 3 {
+				part := p.next()
+				if part.kind != tkIdent && part.kind != tkNum {
+					return nil, errAt(part, "import 要写成 user/Library/version [as alias]")
+				}
+				parts = append(parts, part.text)
+				if len(parts) == 3 {
+					break
+				}
+				slash := p.next()
+				if slash.text != "/" {
+					return nil, errAt(slash, "import 要写成 user/Library/version [as alias]")
+				}
+			}
+			alias := parts[1]
+			if p.isWord("as") {
+				p.next()
+				a := p.next()
+				if a.kind != tkIdent {
+					return nil, errAt(a, "import 的 alias 要是名字")
+				}
+				alias = a.text
+			}
+			if err := p.lineDone(); err != nil {
+				return nil, err
+			}
+			return &importS{t: t, path: strings.Join(parts, "/"), alias: alias}, nil
+		}
+		if t.text == "export" {
+			// A library's export modifier. The compiler currently exposes
+			// imported functions by alias; declarations remain ordinary AST nodes.
+			p.next()
+			return p.stmt(level)
 		}
 		switch t.text {
 		case "if", "switch":
@@ -348,9 +415,13 @@ func (p *parser) stmt(level int) (stmt, error) {
 				return &breakS{t}, nil
 			}
 			return &continueS{t}, nil
-		case "type":
-			if p.peekAt(1).kind == tkIdent && len(p.toks) == 2 {
+		case "type": // the whole line, but for an export before it
+			if p.peekAt(1).kind == tkIdent && len(p.toks)-p.ti == 2 {
 				return p.typeDef(level)
+			}
+		case "enum":
+			if p.peekAt(1).kind == tkIdent && len(p.toks)-p.ti == 2 {
+				return p.enumDef(level)
 			}
 		case "method":
 			if p.peekAt(1).kind == tkIdent {
@@ -380,7 +451,7 @@ func (p *parser) stmt(level int) (stmt, error) {
 	if elem, ok, err := p.arrayType(); err != nil {
 		return nil, err
 	} else if ok {
-		typ = "array<" + elem + ">"
+		typ = wrapType(elem)
 	}
 	if p.peek().kind == tkIdent && p.peekAt(1).kind == tkOp && p.peekAt(1).text == "=" {
 		name := p.next()
@@ -640,7 +711,7 @@ func (p *parser) typeDef(level int) (stmt, error) {
 			return nil, err
 		}
 		if ok {
-			f.typ = "array<" + elem + ">"
+			f.typ = wrapType(elem)
 		} else {
 			t := p.next()
 			if t.kind == tkIdent && p.isOp("<") {
@@ -666,6 +737,39 @@ func (p *parser) typeDef(level int) (stmt, error) {
 		ts.fields = append(ts.fields, f)
 	}
 	return ts, nil
+}
+
+// enumDef parses enum Name and the members below it.
+func (p *parser) enumDef(level int) (stmt, error) {
+	p.next()
+	name := p.next()
+	es := &enumS{t: name, name: name.text}
+	if p.li >= len(p.lines) || p.lines[p.li].level <= level {
+		return nil, errAt(name, "enum 下面要列出成员")
+	}
+	for p.li < len(p.lines) && p.lines[p.li].level > level {
+		if l := p.lines[p.li]; l.level != level+1 {
+			return nil, errAt(l.toks[0], "缩进不对")
+		}
+		p.startLine()
+		m := p.next()
+		if m.kind != tkIdent {
+			return nil, errAt(m, "枚举成员要写成 名字，或 名字 = 值")
+		}
+		em := enumMember{t: m, name: m.text}
+		if p.isOp("=") {
+			p.next()
+			var err error
+			if em.def, err = p.expr(); err != nil {
+				return nil, err
+			}
+		}
+		if err := p.lineDone(); err != nil {
+			return nil, err
+		}
+		es.members = append(es.members, em)
+	}
+	return es, nil
 }
 
 // isFuncDef reports whether the line, at a name and (, defines a function:
@@ -702,7 +806,7 @@ func (p *parser) funcDef(level int, method bool) (stmt, error) {
 		if elem, ok, err := p.arrayType(); err != nil {
 			return nil, err
 		} else if ok {
-			typ = "array<" + elem + ">"
+			typ = wrapType(elem)
 		}
 		pt := p.next()
 		if pt.kind != tkIdent {
@@ -745,8 +849,17 @@ func (p *parser) funcDef(level int, method bool) (stmt, error) {
 	return f, nil
 }
 
-// arrayType reads an array's type before a name, array<int> or int[], and
-// gives its elements' type.
+// wrapType turns what arrayType read into a written type. matrix and map
+// come back whole; an array's element still needs its wrapper.
+func wrapType(elem string) string {
+	if strings.HasPrefix(elem, "matrix<") || strings.HasPrefix(elem, "map<") {
+		return elem
+	}
+	return "array<" + elem + ">"
+}
+
+// arrayType reads a container's type before a name: array<int> or int[],
+// matrix<float>, map<string,float>. What it gives is wrapped by wrapType.
 func (p *parser) arrayType() (string, bool, error) {
 	t := p.peek()
 	if t.kind != tkIdent {
@@ -760,6 +873,28 @@ func (p *parser) arrayType() (string, bool, error) {
 			return "", false, err
 		}
 		return elem.text, true, nil
+	}
+	if t.text == "matrix" && p.peekAt(1).kind == tkOp && p.peekAt(1).text == "<" {
+		p.next()
+		p.next()
+		elem := p.next()
+		if _, err := p.expect(">"); err != nil {
+			return "", false, err
+		}
+		return "matrix<" + elem.text + ">", true, nil
+	}
+	if t.text == "map" && p.peekAt(1).kind == tkOp && p.peekAt(1).text == "<" {
+		p.next()
+		p.next()
+		key := p.next().text
+		if _, err := p.expect(","); err != nil {
+			return "", false, err
+		}
+		val := p.next().text
+		if _, err := p.expect(">"); err != nil {
+			return "", false, err
+		}
+		return "map<" + key + "," + val + ">", true, nil
 	}
 	if p.peekAt(1).kind == tkOp && p.peekAt(1).text == "[" && p.peekAt(2).kind == tkOp && p.peekAt(2).text == "]" && p.peekAt(3).kind == tkIdent {
 		p.next()
@@ -810,6 +945,10 @@ func (p *parser) tupleDecl(level int) (stmt, error) {
 // + -, * / %, then the unary operators and not, then [] and calls.
 
 func (p *parser) expr() (expr, error) {
+	if err := p.enter(p.peek()); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
 	if p.isWord("if") || p.isWord("switch") {
 		return nil, errAt(p.peek(), "if、switch 当值用时要放在 = 后面，单独占一行")
 	}
@@ -869,6 +1008,10 @@ func (p *parser) binary(lv int) (expr, error) {
 }
 
 func (p *parser) unary() (expr, error) {
+	if err := p.enter(p.peek()); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
 	if p.isOp("-") || p.isOp("+") || p.isWord("not") || p.isOp("!") {
 		t := p.next()
 		x, err := p.unary()
@@ -970,15 +1113,31 @@ func (p *parser) primary() (expr, error) {
 		if keywords[t.text] {
 			return nil, errAt(t, "这里不该出现 %s", t.text)
 		}
-		if strings.HasPrefix(t.text, "matrix.") || strings.HasPrefix(t.text, "map.") {
-			return nil, errAt(t, "OpenBar 不支持 %s（矩阵、map）", t.text)
-		}
 		if t.text == "array.new" && p.isOp("<") { // array.new<int>(…) is array.new_int(…)
 			p.next()
 			t.text = "array.new_" + p.next().text
 			if _, err := p.expect(">"); err != nil {
 				return nil, err
 			}
+		}
+		if t.text == "matrix.new" && p.isOp("<") { // matrix.new<float>(…) is matrix.new_float(…)
+			p.next()
+			t.text = "matrix.new_" + p.next().text
+			if _, err := p.expect(">"); err != nil {
+				return nil, err
+			}
+		}
+		if t.text == "map.new" && p.isOp("<") { // map.new<string,float>(…) is map.new_string_float(…)
+			p.next()
+			key := p.next().text
+			if _, err := p.expect(","); err != nil {
+				return nil, err
+			}
+			val := p.next().text
+			if _, err := p.expect(">"); err != nil {
+				return nil, err
+			}
+			t.text = "map.new_" + key + "_" + val
 		}
 		if !p.isOp("(") {
 			return &nameRef{t}, nil

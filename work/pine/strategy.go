@@ -161,13 +161,44 @@ type strategyState struct {
 	trades  []StrategyTrade
 	signals []StrategySignal
 
-	equityCurve                      []float64
-	posSizeHist                      []float64
-	sumPnL, returnSum, returnSquares float64
-	returnCount                      int
-	peakEquity                       float64
-	maxDD                            float64
-	maxDDPct                         float64
+	equityCurve []float64
+	posSizeHist []float64
+	peakEquity  float64
+	troughEquity float64
+	maxDD       float64
+	maxDDPct    float64
+	maxRunup    float64
+
+	// strategy.risk.* rules. A rule is set by its call and stays until the
+	// next call replaces it, as TradingView does. nil means no rule.
+	riskDir       int        // 0 any, 1 long only, -1 short only
+	riskMaxPos    float64    // NaN when unset
+	riskMaxDD     riskLimit
+	riskDayLoss   riskLimit
+	riskDayFills  int
+	riskLossDays  int
+	riskDay       int64 // UTC day of the last beforeBar
+	riskDayStart  float64
+	riskDayCount  int
+	riskLossCount int
+	riskBlocked   bool // a limit hit today, until the day rolls over
+
+	maxLong, maxShort float64
+}
+
+// riskLimit is a rule stated in cash or as a percent of equity.
+type riskLimit struct {
+	percent bool
+	value   float64
+}
+
+func (l riskLimit) set() bool { return !math.IsNaN(l.value) }
+
+func (l riskLimit) amount(equity float64) float64 {
+	if l.percent {
+		return max(equity, 0) * l.value / 100
+	}
+	return l.value
 }
 
 func newStrategyState(cfg StrategyConfig, bars int) *strategyState {
@@ -179,24 +210,28 @@ func newStrategyState(cfg StrategyConfig, bars int) *strategyState {
 		cash:        cfg.InitialCapital,
 		equityCurve: make([]float64, bars),
 		posSizeHist: make([]float64, bars),
-		peakEquity:  cfg.InitialCapital,
+		peakEquity:   cfg.InitialCapital,
+		troughEquity: cfg.InitialCapital,
+		riskMaxPos:   nan,
+		riskDayStart: cfg.InitialCapital,
+		riskMaxDD:    riskLimit{value: nan},
+		riskDayLoss:  riskLimit{value: nan},
 	}
 }
 
-// Only open lots and working orders can overwrite earlier entries. Trades
-// and signals append, and the equity and position histories overwrite the tail.
-func (st *strategyState) checkpoint(dst *strategyState) *strategyState {
-	if dst == nil {
-		dst = new(strategyState)
+func (st *strategyState) clone() *strategyState {
+	if st == nil {
+		return nil
 	}
-	lots := append(dst.lots[:0], st.lots...)
-	pending := append(dst.pending[:0], st.pending...)
-	exits := append(dst.exits[:0], st.exits...)
-	*dst = *st
-	dst.lots, dst.pending, dst.exits = lots, pending, exits
-	dst.signals = slices.Clip(st.signals)
-	dst.trades = slices.Clip(st.trades)
-	return dst
+	cp := *st
+	cp.lots = slices.Clone(st.lots)
+	cp.pending = slices.Clone(st.pending)
+	cp.exits = slices.Clone(st.exits)
+	cp.trades = slices.Clone(st.trades)
+	cp.signals = slices.Clone(st.signals)
+	cp.equityCurve = slices.Clone(st.equityCurve)
+	cp.posSizeHist = slices.Clone(st.posSizeHist)
+	return &cp
 }
 
 func (st *strategyState) ensureLen(n, keep int) {
@@ -434,7 +469,6 @@ func (st *strategyState) closeLots(entryID string, closeQty, exitPrice float64, 
 			retPct = pnl / notional * 100.0
 		}
 		st.cash += pnl
-		st.sumPnL += pnl
 		if pnl > 0 {
 			st.winningTrades++
 			st.grossProfit += pnl
@@ -640,6 +674,56 @@ func (st *strategyState) entryProtection(id string, ref float64, tick float64) (
 	return sl, tp
 }
 
+// riskNewDay closes the risk books when the UTC day changes, counting a
+// losing day towards strategy.risk.max_cons_loss_days.
+func (st *strategyState) riskNewDay(barTime int64, eq float64) {
+	day := barTime / 86400000
+	if day == st.riskDay {
+		return
+	}
+	if st.riskDay != 0 {
+		if eq < st.riskDayStart {
+			st.riskLossCount++
+		} else {
+			st.riskLossCount = 0
+		}
+	}
+	st.riskDay, st.riskDayStart, st.riskDayCount = day, eq, 0
+	st.riskBlocked = false
+}
+
+// riskAllows checks the entry against the strategy.risk.* rules in force.
+// A rule that a call left unset (NaN, or zero count) never blocks.
+func (st *strategyState) riskAllows(side int, qty, price float64) bool {
+	if st.riskDir != 0 && st.riskDir != side {
+		return false
+	}
+	if st.riskBlocked || st.riskLossDays > 0 && st.riskLossCount >= st.riskLossDays {
+		return false
+	}
+	eq := st.equity(price)
+	if st.riskMaxDD.set() && st.peakEquity-st.equity(price) > st.riskMaxDD.amount(eq) {
+		return false
+	}
+	if st.riskDayLoss.set() && st.riskDayStart-st.equity(price) > st.riskDayLoss.amount(eq) {
+		return false
+	}
+	if st.riskDayFills > 0 && st.riskDayCount >= st.riskDayFills {
+		return false
+	}
+	if !math.IsNaN(st.riskMaxPos) {
+		cap := st.riskMaxPos
+		held := 0.0
+		if st.posSide == side {
+			held = st.posQty
+		}
+		if held+qty > cap {
+			return false
+		}
+	}
+	return true
+}
+
 func (st *strategyState) fillEntryOrder(ord pendingOrder, fillPrice float64, barIdx int, barTime int64, tick float64) {
 	buy := ord.side > 0
 	price := st.slipPrice(fillPrice, buy, tick)
@@ -660,9 +744,10 @@ func (st *strategyState) fillEntryOrder(ord pendingOrder, fillPrice float64, bar
 	}
 	// Live trading mirrors these signals, so an entry the backtest refused
 	// must not become one.
-	if !st.openPosition(ord.side, qty, price, barIdx, barTime, ord.id) {
+	if !st.riskAllows(ord.side, qty, price) || !st.openPosition(ord.side, qty, price, barIdx, barTime, ord.id) {
 		return
 	}
+	st.riskDayCount++
 	sl, tp := st.entryProtection(ord.id, price, tick)
 	st.signals = append(st.signals, StrategySignal{
 		Bar: barIdx, Time: barTime, Kind: "entry", ID: ord.id, Side: ord.side,
@@ -671,6 +756,7 @@ func (st *strategyState) fillEntryOrder(ord pendingOrder, fillPrice float64, bar
 }
 
 func (st *strategyState) beforeBar(i int, bar market.Bar, tick float64) {
+	st.riskNewDay(bar.T, st.equity(bar.O))
 	// 1. Process pending orders placed on earlier bars.
 	if len(st.pending) > 0 {
 		remaining := st.pending[:0]
@@ -883,22 +969,24 @@ func (st *strategyState) afterBar(i int, bar market.Bar, tick float64) {
 		st.pending = remaining
 	}
 	eq := st.equity(bar.C)
-	if i > 0 {
-		prev := st.equityCurve[i-1]
-		if prev > 0 && !math.IsNaN(eq) {
-			r := (eq - prev) / prev
-			st.returnSum += r
-			st.returnSquares += r * r
-			st.returnCount++
-		}
-	}
 	st.equityCurve[i] = eq
 	st.posSizeHist[i] = float64(st.posSide) * st.posQty
+	if st.posSide > 0 {
+		st.maxLong = max(st.maxLong, st.posQty)
+	} else if st.posSide < 0 {
+		st.maxShort = max(st.maxShort, st.posQty)
+	}
 	if eq > st.peakEquity {
 		st.peakEquity = eq
 	}
+	if eq < st.troughEquity {
+		st.troughEquity = eq
+	}
 	if dd := st.peakEquity - eq; dd > st.maxDD {
 		st.maxDD = dd
+	}
+	if up := eq - st.troughEquity; up > st.maxRunup {
+		st.maxRunup = up
 	}
 	if st.peakEquity > 0 {
 		if ddPct := (st.peakEquity - eq) / st.peakEquity * 100.0; ddPct > st.maxDDPct {
@@ -907,7 +995,7 @@ func (st *strategyState) afterBar(i int, bar market.Bar, tick float64) {
 	}
 }
 
-func (st *strategyState) finalize(bars []market.Bar, env Env, prev *StrategyResult, from int) *StrategyResult {
+func (st *strategyState) finalize(bars []market.Bar, env Env) *StrategyResult {
 	lastClose := 0.0
 	if n := len(bars); n > 0 {
 		lastClose = bars[n-1].C
@@ -923,7 +1011,11 @@ func (st *strategyState) finalize(bars []market.Bar, env Env, prev *StrategyResu
 	avgTrade := 0.0
 	if total > 0 {
 		winRate = float64(st.winningTrades) / float64(total) * 100.0
-		avgTrade = st.sumPnL / float64(total)
+		sumPnL := 0.0
+		for _, tr := range st.trades {
+			sumPnL += tr.PnL
+		}
+		avgTrade = sumPnL / float64(total)
 	}
 	avgWin := 0.0
 	if st.winningTrades > 0 {
@@ -942,15 +1034,7 @@ func (st *strategyState) finalize(bars []market.Bar, env Env, prev *StrategyResu
 	default:
 		pf = st.grossProfit / st.grossLoss
 	}
-	sharpe := computeSharpe(st.returnCount, st.returnSum, st.returnSquares, env.IntervalMs)
-	// A retained result must keep its published equity history. Share the
-	// immutable prefix on append; fork it only if a published value changed.
-	var curve []float64
-	if prev != nil && from > 0 && len(prev.EquityCurve) > from && math.Float64bits(prev.EquityCurve[from]) == math.Float64bits(st.equityCurve[from]) {
-		curve = append(prev.EquityCurve, st.equityCurve[len(prev.EquityCurve):]...)
-	} else {
-		curve = slices.Clone(st.equityCurve)
-	}
+	sharpe := computeSharpe(st.equityCurve, env.IntervalMs)
 	return &StrategyResult{
 		InitialCapital: st.cfg.InitialCapital,
 		Equity:         eq,
@@ -978,12 +1062,27 @@ func (st *strategyState) finalize(bars []market.Bar, env Env, prev *StrategyResu
 		PosEntryID:     st.posEntryID,
 		Trades:         st.trades,
 		Signals:        st.signals,
-		EquityCurve:    curve,
+		EquityCurve:    st.equityCurve,
 	}
 }
 
 // computeSharpe calculates the annualized Sharpe ratio from per-bar equity returns.
-func computeSharpe(count int, sum, sumSq float64, intervalMs int64) float64 {
+func computeSharpe(curve []float64, intervalMs int64) float64 {
+	if len(curve) < 2 {
+		return 0
+	}
+	var sum, sumSq float64
+	var count int
+	for i := 1; i < len(curve); i++ {
+		prev := curve[i-1]
+		if prev <= 0 || math.IsNaN(prev) || math.IsNaN(curve[i]) {
+			continue
+		}
+		r := (curve[i] - prev) / prev
+		sum += r
+		sumSq += r * r
+		count++
+	}
 	if count < 2 {
 		return 0
 	}
@@ -1499,12 +1598,14 @@ func initStrategyBuiltins() {
 		})
 	}
 	builtinVars["strategy.closedtrades"] = func(*compiler) cx {
-		return numX(func(m *Machine) float64 {
+		v := numX(func(m *Machine) float64 {
 			if m.strat == nil {
 				return 0
 			}
 			return float64(len(m.strat.trades))
 		})
+		v.obj = objCTrades // so c.profit(i) resolves as a method
+		return v
 	}
 	builtinVars["strategy.wintrades"] = func(*compiler) cx {
 		return numX(func(m *Machine) float64 {

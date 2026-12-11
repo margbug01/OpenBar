@@ -20,6 +20,10 @@ import (
 )
 
 func renderPineTest(t *testing.T, sc *pine.Script, vm *pine.Machine, n int) *image.RGBA {
+	return renderPineTestOn(t, sc, vm, n, false)
+}
+
+func renderPineTestOn(t *testing.T, sc *pine.Script, vm *pine.Machine, n int, main bool) *image.RGBA {
 	t.Helper()
 	if vm.Err != nil {
 		t.Fatal(vm.Err)
@@ -29,7 +33,7 @@ func renderPineTest(t *testing.T, sc *pine.Script, vm *pine.Machine, n int) *ima
 	tt := ui.NewTester(func() {
 		ui.Box().Style(mygostyle.Width(240), mygostyle.Height(120)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Fill(r, mygostyle.Hex("#000000"), 0)
-			cv := canvas{p: p, r: r, from: 0, to: n - 1, px: 1, sp: 200 / float32(n-1),
+			cv := canvas{p: p, r: r, from: 0, to: n - 1, px: 1, sp: 200 / float32(n-1), main: main,
 				x: func(i int) float32 { return r.X + 20 + float32(i)*200/float32(n-1) },
 				y: func(v float64) float32 { return r.Y + 110 - float32(v) }, mid: func(v float32) float32 { return v }}
 			(&application{}).drawScript(cv, &indicator{}, &kind, s)
@@ -872,5 +876,41 @@ func TestAdvancedIndicatorsUI(t *testing.T) {
 		savePNG(t, filepath.Join(dir, "smc-rsidiv-dark.png"), ttDark.Image())
 		savePNG(t, filepath.Join(dir, "linreg-patterns-light-en.png"), lightImg)
 		savePNG(t, filepath.Join(dir, "indicators-catalog-en.png"), catalogImg)
+	}
+}
+
+// plotcandle and plotbar draw candles offscreen: a body between open and
+// close, and a wick through high and low, with the script's own colors.
+func TestPineCandleDraw(t *testing.T) {
+	const src = `//@version=6
+indicator("Candles", overlay = true)
+plotcandle(open, high, low, close, color = color.red, wickcolor = color.blue, bordercolor = color.red)
+`
+	sc, err := pine.Compile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Warnings) != 0 || len(sc.Candles) != 1 {
+		t.Fatalf("candles %d warnings %v", len(sc.Candles), sc.Warnings)
+	}
+	bars := []market.Bar{
+		makeBar(0, 1, 5, 1, 3),
+		makeBar(1, 3, 7, 3, 5),
+		makeBar(2, 5, 9, 5, 7),
+	}
+	vm := sc.Run(nil, bars, nil, 0, pine.Env{})
+	img := renderPineTestOn(t, sc, vm, len(bars), true)
+	red, blue := mygostyle.Hex("#ff5252"), mygostyle.Hex("#42a5f5")
+	// bar 0's body spans y=105..107, x=20; its wick reaches y=105.
+	found := false
+	for y := 100; y < 112; y++ {
+		got := img.RGBAAt(20, y)
+		if near8(got, red, 8) || near8(got, blue, 8) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("no candle drawn at the first bar")
 	}
 }

@@ -653,3 +653,75 @@ if bar_index == 1
 		t.Fatalf("second trade = %+v, want EntryID=L2 ExitID=X2 Exit=110", tr)
 	}
 }
+
+// The rest of strategy's analysis values are exposed to Pine: per-trade
+// attributes, drawdown/runup, averages and strategy.order.
+func TestStrategyAnalytics(t *testing.T) {
+	bars := []market.Bar{
+		bar(0, 100, 101, 99, 100),
+		bar(1, 100, 102, 100, 102),
+		bar(2, 102, 113, 102, 112),
+		bar(3, 112, 113, 107, 108),
+		bar(4, 108, 109, 103, 104),
+		bar(5, 104, 106, 103, 105),
+		bar(6, 105, 106, 104, 105),
+	}
+	const src = `//@version=6
+strategy("Analytics", overlay = true, initial_capital = 10000, default_qty_type = strategy.fixed, default_qty_value = 10)
+if bar_index == 1
+    strategy.entry("L1", strategy.long)
+if bar_index == 3
+    strategy.entry("S1", strategy.short)
+if bar_index == 5
+    strategy.close_all("Flat")
+plot(strategy.closedtrades.profit(0))
+plot(strategy.closedtrades.profit(1))
+plot(strategy.closedtrades.entry_price(0))
+plot(strategy.closedtrades.size(0))
+plot(strategy.max_drawdown)
+plot(strategy.max_runup)
+plot(strategy.avg_trade)
+plot(strategy.avg_win_trade)
+plot(strategy.winrate)
+plot(strategy.profit_factor)
+plot(strategy.total_trades)
+`
+	_, m := run(t, src, bars)
+	if m.Strategy == nil || len(m.Strategy.Trades) != 2 {
+		t.Fatalf("trades %+v", m.Strategy)
+	}
+	// The newest trade is the short, profit 30; the older is the long, 60.
+	checkPlot(t, m, 0, 0, 0, 0, 0, 60, 60, 30)
+	checkPlot(t, m, 1, 0, 0, 0, 0, 0, 0, 60)
+	checkPlot(t, m, 2, na, na, na, na, 102, 102, 108)
+	checkPlot(t, m, 3, 0, 0, 0, 0, 10, 10, 10)
+	checkPlot(t, m, 6, na, na, na, na, 60, 60, 45)
+	checkPlot(t, m, 7, na, na, na, na, 60, 60, 45)
+	checkPlot(t, m, 8, 0, 0, 0, 0, 100, 100, 100)
+	checkPlot(t, m, 10, 0, 0, 0, 0, 1, 1, 2)
+	if math.IsNaN(m.Plots[4][6]) || m.Plots[4][6] < 0 {
+		t.Fatalf("max_drawdown %v", m.Plots[4][6])
+	}
+	if !math.IsNaN(m.Plots[9][6]) { // no losing trades: profit factor is na
+		t.Fatalf("profit_factor %v", m.Plots[9][6])
+	}
+}
+
+func TestStrategyOrder(t *testing.T) {
+	bars := []market.Bar{bar(0, 100, 101, 99, 100), bar(1, 100, 102, 100, 102), bar(2, 102, 103, 101, 102),
+		bar(3, 102, 103, 101, 102), bar(4, 102, 103, 101, 102), bar(5, 102, 103, 101, 102)}
+	const src = `//@version=6
+strategy("Order", overlay = true, initial_capital = 10000, default_qty_type = strategy.fixed, default_qty_value = 10)
+if bar_index == 1
+    strategy.order("L", strategy.long, 10)
+plot(strategy.position_size)
+`
+	_, m := run(t, src, bars)
+	if m.Strategy == nil || m.Strategy.PosSize != 10 {
+		t.Fatalf("position %+v", m.Strategy)
+	}
+	if m.Strategy.PosSide != 1 {
+		t.Fatalf("side %+v", m.Strategy)
+	}
+	checkPlot(t, m, 0, 0, 0, 10, 10, 10, 10)
+}

@@ -115,6 +115,7 @@ func inputFn(kind string) *bfn {
 	case "string", "timeframe":
 		params = []string{"defval", "title", "options", "tooltip", "display", "group", "inline"}
 	}
+	optIdx := indexOf(params, "options")
 	return &bfn{params: params, compile: func(c *compiler, a []cx, x *callX) (cx, error) {
 		get := func(n string) cx {
 			for i, p := range params {
@@ -172,6 +173,21 @@ func inputFn(kind string) *bfn {
 				*f.v = v.kv
 			}
 		}
+		if k == "enum" { // input.enum(Mode.up, "Mode"): choose among the enum's members
+			if !def.konst || def.k != kFloat || def.ref.en == "" {
+				return cx{}, errAt(def.tok, "input.enum 的默认值要是枚举里的一个值")
+			}
+			e := c.enums[def.ref.en]
+			in.Kind = "int"
+			in.Options = append([]string(nil), e.members...)
+			in.NumOptions = append([]float64(nil), e.values...)
+			in.Def = def.kv
+			j := c.addInput(in)
+			v := numX(func(m *Machine) float64 { return m.inputs[j] })
+			v.simple = true
+			v.ref.en = e.name
+			return v, nil
+		}
 		switch k {
 		case "fixed", "fixedNum":
 			if def.konst {
@@ -203,7 +219,7 @@ func inputFn(kind string) *bfn {
 			}
 			opts := []string{"", "1", "3", "5", "15", "30", "45", "60", "120", "180", "240", "360", "720", "D", "2D", "3D", "W", "M"}
 			if o := get("options"); given(o) {
-				got, err := c.options(x, o)
+				got, err := c.options(x, optIdx)
 				if err != nil {
 					return cx{}, err
 				}
@@ -222,7 +238,7 @@ func inputFn(kind string) *bfn {
 				return cx{}, errAt(def.tok, "文字输入的默认值要是固定的文字")
 			}
 			if o := get("options"); given(o) {
-				opts, err := c.options(x, o)
+				opts, err := c.options(x, optIdx)
 				if err != nil {
 					return cx{}, err
 				}
@@ -242,7 +258,7 @@ func inputFn(kind string) *bfn {
 		}
 		in.Def = def.kv
 		if o := get("options"); given(o) {
-			nums, err := c.numOptions(x, o)
+			nums, err := c.numOptions(x, optIdx)
 			if err != nil {
 				return cx{}, err
 			}
@@ -271,14 +287,11 @@ func (c *compiler) addInput(in Input) int {
 	return len(c.s.Inputs) - 1
 }
 
-// options reads options = ["a", "b"], which the parser left as a tuple.
-func (c *compiler) options(x *callX, o cx) ([]string, error) {
-	for _, a := range x.args {
-		if a.name == "options" {
-			tu, ok := a.x.(*tupleX)
-			if !ok {
-				break
-			}
+// options reads options = ["a", "b"], or the third argument in that place,
+// which the parser left as a tuple.
+func (c *compiler) options(x *callX, at int) ([]string, error) {
+	if e := argAt(x, "options", at); e != nil {
+		if tu, ok := e.(*tupleX); ok {
 			var out []string
 			for _, e := range tu.xs {
 				// A literal, or a global holding one, as PRESENT = 'Present'.
@@ -294,23 +307,40 @@ func (c *compiler) options(x *callX, o cx) ([]string, error) {
 	return nil, errAt(x.t, "options 要写成 options = [\"A\", \"B\"]")
 }
 
-func (c *compiler) numOptions(x *callX, o cx) ([]float64, error) {
-	for _, a := range x.args {
-		if a.name == "options" {
-			if tu, ok := a.x.(*tupleX); ok {
-				var out []float64
-				for _, e := range tu.xs {
-					v, err := c.expr(e, c.global)
-					if err != nil || !v.konst || v.k != kFloat {
-						return nil, errAt(e.at(), "options 里要是固定的数")
-					}
-					out = append(out, v.kv)
+func (c *compiler) numOptions(x *callX, at int) ([]float64, error) {
+	if e := argAt(x, "options", at); e != nil {
+		if tu, ok := e.(*tupleX); ok {
+			var out []float64
+			for _, e := range tu.xs {
+				v, err := c.expr(e, c.global)
+				if err != nil || !v.konst || v.k != kFloat {
+					return nil, errAt(e.at(), "options 里要是固定的数")
 				}
-				return out, nil
+				out = append(out, v.kv)
 			}
+			return out, nil
 		}
 	}
 	return nil, errAt(x.t, "options 要写成 options = [1, 2, 3]")
+}
+
+// argAt is the expression of the argument called name, or else the one in
+// place at of the call's positional arguments.
+func argAt(x *callX, name string, at int) expr {
+	pos := 0
+	for _, a := range x.args {
+		if a.name == name {
+			return a.x
+		}
+		if a.name != "" {
+			continue
+		}
+		if pos == at {
+			return a.x
+		}
+		pos++
+	}
+	return nil
 }
 
 const defaultPlotColor = 0x2962ffff
@@ -385,10 +415,12 @@ func compilePlot(c *compiler, a []cx, x *callX) (cx, error) {
 		return cx{}, errAt(a[6].tok, "histbase 要是固定的数")
 	}
 	hidden, shown := drawArgs(fmt.Sprintf("plot:%d", len(c.s.Plots)), a[11], a[10])
-	p := Plot{Title: title, Color: first, Dynamic: dynamic, Style: int(style), Width: width, Histbase: hb, Hidden: hidden, ForceOverlay: c.forced(a[14])}
-	s := c.s
-	s.uniformPlots = append(s.uniformPlots, false)
-	s.plotColors = append(s.plotColors, col.kv)
+	ls, ok := konstNum(a[15], LineSolid)
+	if !ok {
+		return cx{}, errAt(a[15].tok, "plot 的 linestyle 要是固定的，如 plot.linestyle_dashed")
+	}
+	p := Plot{Title: title, Color: first, Dynamic: dynamic, Style: int(style), LineStyle: int(ls),
+		Width: width, Histbase: hb, Hidden: hidden, ForceOverlay: c.forced(a[14])}
 	c.s.Plots = append(c.s.Plots, p)
 	j := len(c.s.Plots) - 1
 	series, lw, off := a[0], a[3], or(a[7], 0)
@@ -397,9 +429,7 @@ func compilePlot(c *compiler, a []cx, x *callX) (cx, error) {
 	}
 	return cx{k: kPlot, id: j, f: func(m *Machine) float64 {
 		m.Plots[j][m.i] = series.f(m)
-		if !s.uniformPlots[j] {
-			m.PlotColors[j][m.i] = col.f(m)
-		}
+		m.PlotColors[j][m.i] = col.f(m)
 		if m.i == 0 {
 			shown(m)
 			m.PlotOffset[j] = int(math.Round(off.f(m)))
@@ -706,14 +736,51 @@ func init() {
 		"hline.style_solid": LineSolid, "hline.style_dashed": LineDashed, "hline.style_dotted": LineDotted,
 		"display.none": 0, "display.all": displayAll, "display.data_window": 2, "display.pane": DisplayPane,
 		"display.price_scale": DisplayPriceScale, "display.status_line": DisplayStatusLine,
+		"display.pine_screener": 64, "display.pine_editor": 32,
 		"dayofweek.sunday": 1, "dayofweek.monday": 2, "dayofweek.tuesday": 3, "dayofweek.wednesday": 4,
 		"dayofweek.thursday": 5, "dayofweek.friday": 6, "dayofweek.saturday": 7,
+		"plot.linestyle_solid": LineSolid, "plot.linestyle_dashed": LineDashed, "plot.linestyle_dotted": LineDotted,
+		"text.format_none": 0, "text.format_bold": 1, "text.format_italic": 2,
+		"text.wrap_auto": 1, "text.wrap_none": 0,
+		"font.family_default": 0, "font.family_monospace": 1,
+		"scale.none": 0, "scale.left": 1, "scale.right": 2,
+		"session.regular": 0, "session.extended": 1,
+		"adjustment.none": 0, "adjustment.splits": 1, "adjustment.dividends": 2,
 		"syminfo.pointvalue": 1,
 		"barmerge.gaps_on":   1, "barmerge.gaps_off": 0, "barmerge.lookahead_on": 1, "barmerge.lookahead_off": 0,
 		"alert.freq_all": 0, "alert.freq_once_per_bar": 1, "alert.freq_once_per_bar_close": 2,
 	}
 	for k, v := range consts {
 		builtinVars[k] = func(*compiler) cx { return konstX(v) }
+	}
+	// Every other currency code keeps a plain color, so that a table cell
+	// or a title reads a value rather than na.
+	for _, name := range []string{"AED", "ARS", "BDT", "BHD", "BTC", "CLP", "COP", "CZK", "EGP", "ETH",
+		"HUF", "IDR", "ILS", "ISK", "KES", "KWD", "LKR", "MAD", "MXN", "MYR", "NGN", "NONE", "PEN",
+		"PHP", "PKR", "PLN", "QAR", "RON", "RSD", "SAR", "THB", "TND", "TWD", "UAH", "USDT", "UYU",
+		"VES", "VND"} {
+		builtinVars["currency."+name] = func(*compiler) cx { return konstX(float64(0x787b86ff)) }
+	}
+	// TradingView's currency.* colors, used by table cells.
+	for name, col := range map[string]uint32{
+		"USD": 0x26a69aff, "EUR": 0x42a5f5ff, "GBP": 0x7e57c2ff, "JPY": 0xec407aff,
+		"CNY": 0xef5350ff, "HKD": 0x26c6daff, "AUD": 0x66bb6aff, "CAD": 0xffa726ff,
+		"CHF": 0xab47bcff, "NZD": 0xffca28ff, "SGD": 0x29b6f6ff, "INR": 0x8d6e63ff,
+		"KRW": 0x5c6bc0ff, "BRL": 0x9ccc65ff, "RUB": 0xef5350ff, "TRY": 0xff7043ff,
+		"ZAR": 0x26a69aff, "SEK": 0x29b6f6ff, "NOK": 0x42a5f5ff, "DKK": 0x7e57c2ff,
+	} {
+		builtinVars["currency."+name] = func(*compiler) cx { return konstX(float64(col)) }
+	}
+	for _, name := range []string{"syminfo.employees", "syminfo.mincontract", "syminfo.shareholders",
+		"syminfo.shares_outstanding_float", "syminfo.shares_outstanding_total", "syminfo.recommendations_buy",
+		"syminfo.recommendations_buy_strong", "syminfo.recommendations_date", "syminfo.recommendations_hold",
+		"syminfo.recommendations_sell", "syminfo.recommendations_sell_strong", "syminfo.recommendations_total",
+		"syminfo.target_price_average", "syminfo.target_price_date", "syminfo.target_price_estimates",
+		"syminfo.target_price_high", "syminfo.target_price_low", "syminfo.target_price_median"} {
+		builtinVars[name] = func(*compiler) cx { return naX }
+	}
+	builtinVars["syminfo.main_tickerid"] = func(c *compiler) cx {
+		return cx{k: kStr, s: func(m *Machine) string { return m.env.Ticker }}
 	}
 	for name, col := range colors {
 		builtinVars["color."+name] = func(*compiler) cx {
@@ -747,13 +814,22 @@ func init() {
 		}
 	}
 	series := map[string]func(m *Machine) float64{
-		"last_bar_index":   func(m *Machine) float64 { return float64(m.n - 1) },
-		"last_bar_time":    func(m *Machine) float64 { return float64(m.bars[m.n-1].T) },
-		"timenow":          func(m *Machine) float64 { return float64(time.Now().UnixMilli()) },
-		"syminfo.mintick":  func(m *Machine) float64 { return m.tick() },
-		"barstate.isfirst": func(m *Machine) float64 { return boolF(m.i == 0) },
-		"barstate.islast":  func(m *Machine) float64 { return boolF(m.i == m.n-1) },
-		"barstate.isnew":   func(m *Machine) float64 { return 1 },
+		"last_bar_index":  func(m *Machine) float64 { return float64(m.n - 1) },
+		"last_bar_time":   func(m *Machine) float64 { return float64(m.bars[m.n-1].T) },
+		"timenow":         func(m *Machine) float64 { return float64(time.Now().UnixMilli()) },
+		"syminfo.mintick": func(m *Machine) float64 { return m.tick() },
+		"syminfo.minmove": func(m *Machine) float64 { return m.tick() },
+		"syminfo.pricescale": func(m *Machine) float64 {
+			if t := m.tick(); t > 0 {
+				return math.Round(1 / t)
+			}
+			return 1
+		},
+		// A contract with no expiry, as a crypto pair or a stock, has none.
+		"syminfo.expiration_date": func(*Machine) float64 { return nan },
+		"barstate.isfirst":        func(m *Machine) float64 { return boolF(m.i == 0) },
+		"barstate.islast":         func(m *Machine) float64 { return boolF(m.i == m.n-1) },
+		"barstate.isnew":          func(m *Machine) float64 { return 1 },
 		"barstate.isconfirmed": func(m *Machine) float64 {
 			return boolF(m.i < m.n-1 || m.env.LastClosed)
 		},
@@ -775,6 +851,53 @@ func init() {
 			return boolF(m.i < m.n-1 && m.dayOf(m.bars[m.i].T) != m.dayOf(m.bars[m.i+1].T))
 		},
 		"session.ismarket":     func(m *Machine) float64 { return 1 },
+		"session.isregular":    func(m *Machine) float64 { return 1 },
+		"session.ispremarket":  func(m *Machine) float64 { return 0 },
+		"session.ispostmarket": func(m *Machine) float64 { return 0 },
+		"session.islastbar_regular": func(m *Machine) float64 {
+			return boolF(m.i < m.n-1 && m.dayOf(m.bars[m.i].T) != m.dayOf(m.bars[m.i+1].T))
+		},
+		"time_tradingday": func(m *Machine) float64 { return float64(m.dayOf(m.bars[m.i].T)) },
+		// The chart's own colors: white and black when the chart gives none.
+		"chart.bg_color": func(m *Machine) float64 {
+			if m.env.ChartBg != 0 {
+				return m.env.ChartBg
+			}
+			return float64(colors["white"])
+		},
+		"chart.fg_color": func(m *Machine) float64 {
+			if m.env.ChartFg != 0 {
+				return m.env.ChartFg
+			}
+			return float64(colors["black"])
+		},
+		"chart.left_visible_bar_time": func(m *Machine) float64 {
+			if m.env.LeftBarTime != 0 {
+				return float64(m.env.LeftBarTime)
+			}
+			if m.n == 0 {
+				return nan
+			}
+			return float64(m.bars[0].T)
+		},
+		"chart.right_visible_bar_time": func(m *Machine) float64 {
+			if m.env.RightBarTime != 0 {
+				return float64(m.env.RightBarTime)
+			}
+			if m.n == 0 {
+				return nan
+			}
+			return float64(m.bars[m.n-1].T)
+		},
+		// The chart's type: a plain one candles are drawn on.
+		"chart.is_standard":    func(m *Machine) float64 { return 1 },
+		"chart.is_heikinashi":  func(m *Machine) float64 { return 0 },
+		"chart.is_kagi":        func(m *Machine) float64 { return 0 },
+		"chart.is_line":        func(m *Machine) float64 { return 0 },
+		"chart.is_linebreak":   func(m *Machine) float64 { return 0 },
+		"chart.is_pnf":         func(m *Machine) float64 { return 0 },
+		"chart.is_range":       func(m *Machine) float64 { return 0 },
+		"chart.is_renko":       func(m *Machine) float64 { return 0 },
 		"timeframe.multiplier": func(m *Machine) float64 { return float64(tfMultiplier(m.env)) },
 		"timeframe.isintraday": func(m *Machine) float64 { return boolF(m.env.IntervalMs < 86_400_000) },
 		"timeframe.isdaily":    func(m *Machine) float64 { return boolF(m.env.IntervalMs == 86_400_000) },
@@ -795,11 +918,28 @@ func init() {
 		}
 	}
 	strs := map[string]func(m *Machine) string{
-		"syminfo.ticker": func(m *Machine) string { return m.env.Ticker }, "syminfo.tickerid": func(m *Machine) string { return m.env.Ticker },
-		"syminfo.description": func(m *Machine) string { return m.env.Ticker }, "syminfo.timezone": func(m *Machine) string { return m.env.Loc.String() },
+		"syminfo.ticker":   func(m *Machine) string { _, t := symParts(m.env.Ticker); return t },
+		"syminfo.tickerid": func(m *Machine) string { return m.env.Ticker },
+		"syminfo.prefix":   func(m *Machine) string { p, _ := symParts(m.env.Ticker); return p },
+		"syminfo.root": func(m *Machine) string {
+			_, t := symParts(m.env.Ticker)
+			return strings.TrimSuffix(t, ".P")
+		},
+		"syminfo.current_contract": func(m *Machine) string { return "" },
+		"syminfo.volumetype":       func(m *Machine) string { return "base" },
+		"syminfo.description":      func(m *Machine) string { return m.env.Ticker }, "syminfo.timezone": func(m *Machine) string { return m.env.Loc.String() },
 		"syminfo.currency": func(m *Machine) string { return "" }, "syminfo.basecurrency": func(m *Machine) string { return "" },
 		"syminfo.type": func(m *Machine) string { return "" }, "syminfo.session": func(m *Machine) string { return "" },
-		"timeframe.period": func(m *Machine) string { return m.env.Period }, "timeframe.main_period": func(m *Machine) string { return m.root().env.Period },
+		// The rest of the symbol's description: OpenBar's feed carries no
+		// fundamentals, so these read as empty text like currency above.
+		"syminfo.name":    func(m *Machine) string { return m.env.Ticker },
+		"syminfo.country": func(m *Machine) string { return "" }, "syminfo.isin": func(m *Machine) string { return "" },
+		"syminfo.sector": func(m *Machine) string { return "" }, "syminfo.industry": func(m *Machine) string { return "" },
+		"syminfo.telegram":            func(m *Machine) string { return "" },
+		"syminfo.pricecurrency":       func(m *Machine) string { return "" },
+		"syminfo.settlement_currency": func(m *Machine) string { return "" },
+		"syminfo.currency_symbol":     func(m *Machine) string { return "" },
+		"timeframe.period":            func(m *Machine) string { return m.env.Period }, "timeframe.main_period": func(m *Machine) string { return m.root().env.Period },
 	}
 	for k, f := range strs {
 		builtinVars[k] = func(*compiler) cx { return cx{k: kStr, s: f} }
@@ -831,26 +971,31 @@ func init() {
 	builtinVars["ta.vwap"] = func(c *compiler) cx { return c.vwap(barX("hlc3"), cx{k: kMissing}, cx{k: kMissing}) }
 	builtinVars["ta.nvi"] = func(c *compiler) cx { return c.volumeIndex(-1) }
 	builtinVars["ta.pvi"] = func(c *compiler) cx { return c.volumeIndex(1) }
-	for _, ns := range []string{"xloc", "yloc", "extend", "text", "font", "label", "line", "box", "shape", "order", "alert", "barmerge", "currency", "scale", "adjustment", "backadjustment", "settlement_as_close", "splits", "dividends", "earnings", "session", "strategy"} {
-		skipped[ns] = true
+	// The fundamentals and splits feeds are not here: the names read na,
+	// as request.* does for the feeds it cannot reach.
+	for _, name := range []string{
+		"dividends.future_amount", "dividends.future_ex_date", "dividends.future_pay_date",
+		"dividends.gross", "dividends.net",
+		"earnings.actual", "earnings.estimate", "earnings.future_eps", "earnings.future_period_end_time",
+		"earnings.future_revenue", "earnings.future_time", "earnings.standardized",
+		"splits.denominator", "splits.numerator",
+	} {
+		builtinVars[name] = func(*compiler) cx { return naX }
 	}
 }
 
-// skipped are the namespaces whose constants only what OpenBar skips takes.
-var skipped = map[string]bool{}
-
 func (c *compiler) volumeIndex(sign float64) cx {
-	o := c.previousSlot()
+	o := c.newBuf(false)
 	return numX(func(m *Machine) float64 {
 		v := 1.0
 		if m.i > 0 {
-			v = m.history(o, 1)
+			v = m.buf[o][m.i-1]
 			b, p := m.bars[m.i], m.bars[m.i-1]
 			if (b.V-p.V)*sign > 0 && p.C != 0 {
 				v += (b.C - p.C) / p.C * v
 			}
 		}
-		m.regs[o] = v
+		m.buf[o][m.i] = v
 		return v
 	})
 }
@@ -893,7 +1038,7 @@ ta.mfi(series, length) =>
     ch = ta.change(series)
     upper = math.sum(volume * (ch <= 0.0 ? 0.0 : series), length)
     lower = math.sum(volume * (ch >= 0.0 ? 0.0 : series), length)
-    100.0 - (100.0 / (1.0 + upper / lower))
+    lower == 0.0 ? 100.0 : 100.0 - (100.0 / (1.0 + upper / lower))
 ta.wpr(length) =>
     hi = ta.highest(length)
     lo = ta.lowest(length)
@@ -1005,6 +1150,15 @@ var preludeOnce = sync.OnceValue(func() map[string]*funcS {
 })
 
 func preludeFuncs() map[string]*funcS { return preludeOnce() }
+
+// symParts splits syminfo.tickerid, "BINANCE:BTCUSDT" or "BTCUSDT", into
+// the exchange and the ticker.
+func symParts(id string) (prefix, ticker string) {
+	if i := strings.IndexByte(id, ':'); i >= 0 {
+		return id[:i], id[i+1:]
+	}
+	return "", id
+}
 
 // Names are the functions and variables scripts can use, for completions:
 // a function's name ends with "(".

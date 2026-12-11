@@ -21,11 +21,12 @@ if barstate.islast
     tb.cell(0, 0, "Close", text_color = color.white, text_halign = text.align_left, text_size = size.small)
     table.cell(table_id = tb, column = 1, row = 0, text = str.tostring(close), bgcolor = color.green)
     tb.cell(2, 0, "x")
-    tb.cell(9, 9, "outside")
     tb.merge_cells(0, 1, 2, 1)
     table.cell_set_text(tb, 0, 1, "merged")
     tb.cell_set_bgcolor(0, 1, color.red)
-    tb.cell_set_tooltip(0, 1, "ignored")
+    tb.cell_set_tooltip(0, 1, "tip")
+    tb.cell_set_text_font_family(0, 1, "Arial")
+    tb.cell_set_text_formatting(0, 1, "{1}")
     tb.clear(2, 0)
     tb.set_position(position.middle_right)
     table.set_border_width(tb, 3)
@@ -48,7 +49,8 @@ plot(array.size(table.all))
 	}
 	c00, c10, c20, c01 := tb.Cell(0, 0), tb.Cell(1, 0), tb.Cell(2, 0), tb.Cell(0, 1)
 	if c00.Text != "Close" || c00.HAlign != AlignLeft || c00.TextSize != 2 || c10.Text != "3" || c20.Set ||
-		c01.Text != "merged" || c01.Bg != float64(colors["red"]) {
+		c01.Text != "merged" || c01.Bg != float64(colors["red"]) ||
+		c01.Tooltip != "tip" || c01.FontFamily != "Arial" || c01.Formatting != "{1}" {
 		t.Fatalf("cells %+v %+v %+v %+v", c00, c10, c20, c01)
 	}
 	if len(tb.Merges) != 1 || tb.Merges[0] != (TableMerge{0, 1, 2, 1}) {
