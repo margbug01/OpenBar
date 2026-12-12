@@ -1222,6 +1222,11 @@ func (c *compiler) name(t token, sc *scope) (cx, error) {
 		return v, err
 	}
 	if b, ok := builtinVars[t.text]; ok {
+		// The last confirmed history bar moves when the history grows or the
+		// newest bar closes: a script telling it apart needs a re-run then.
+		if t.text == "barstate.islastconfirmedhistory" {
+			c.s.lastHistory = true
+		}
 		return b(c), nil
 	}
 	if b, ok := builtinVars["ta."+t.text]; ok && c.version < 5 { // version 4's names

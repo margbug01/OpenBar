@@ -49,13 +49,17 @@ type Script struct {
 	run      []func(*Machine)
 	carry    []bool // by buffer: a var's, which a bar starts with as the last one ended
 	nstr     int
-	arrays   bool  // it makes arrays
-	arrSlots []int // the var buffers that hold arrays: what they reach lives on to the next bar
-	objects  bool  // it makes labels, lines, boxes, points or objects of its own types
-	points   bool  // points
-	udts     bool  // objects of its own types
-	objSlots []int // the var buffers that hold points or objects of its own types
-	nsec     int   // its request.security calls
+	// lastHistory is that it reads the last confirmed history bar, through
+	// barstate.islastconfirmedhistory: when that bar changes, or the history
+	// grows, the whole history needs running again.
+	lastHistory bool
+	arrays      bool  // it makes arrays
+	arrSlots    []int // the var buffers that hold arrays: what they reach lives on to the next bar
+	objects     bool  // it makes labels, lines, boxes, points or objects of its own types
+	points      bool  // points
+	udts        bool  // objects of its own types
+	objSlots    []int // the var buffers that hold points or objects of its own types
+	nsec        int   // its request.security calls
 }
 
 // Input is a setting the script asks for. Its value is a number: a bool's
@@ -261,26 +265,28 @@ type Machine struct {
 	Strategy   *StrategyResult
 	Err        error // what stopped it
 
-	s          *Script
-	bars       []market.Bar
-	env        Env
-	inputs     []float64
-	i, n       int
-	steps      int       // loop steps the bar being run has taken
-	deadline   time.Time // when this run must be done: see runBudget
-	buf        [][]float64
-	str        []string
-	jump       int
-	strat      *strategyState
-	arrs       arrays // by id
-	obj        objects
-	rand       *rand.Rand      // math.random's, seeded the same on every run from the first bar
-	savedStrat    *strategyState // strat as the newest bar began, to run it again from
-	savedAt       int            // that bar
-	savedObjectID int            // object ids then: the newest bar's go on a rollback
-	lastFrom      int            // actual start bar of the last Run, for tests
-	prefix        barPrefix      // the bars it ran on, to tell a new tick from a new history
-	lastTime      int64          // the newest bar's time then
+	s             *Script
+	bars          []market.Bar
+	env           Env
+	inputs        []float64
+	i, n          int
+	steps         int       // loop steps the bar being run has taken
+	deadline      time.Time // when this run must be done: see runBudget
+	buf           [][]float64
+	str           []string
+	jump          int
+	strat         *strategyState
+	arrs          arrays // by id
+	obj           objects
+	rand          *rand.Rand      // math.random's, seeded the same on every run from the first bar
+	savedStrat    *strategyState  // strat as the newest bar began, to run it again from
+	savedAt       int             // that bar
+	savedObjectID int             // object ids then: the newest bar's go on a rollback
+	lastFrom      int             // actual start bar of the last Run, for tests
+	prefix        barPrefix       // the bars it ran on, to tell a new tick from a new history
+	lastTime      int64           // the newest bar's time then
+	usedDay       bool            // it read a trading day: the calendar belongs to its inputs
+	tradingDays   map[int64]int64 // the days it read, to tell the same calendar from another
 	secs          map[int]*secRun // request.security's longer bars and values, by call
 	parent        *Machine        // the script's, for request.security's expression: what it reads of it
 }
@@ -332,7 +338,7 @@ func (m *Machine) loop(n int) {
 // samePrefix is whether bars still begin with the ones m ran on, so that only
 // its newest bar needs running again.
 func (m *Machine) samePrefix(bars []market.Bar, env Env) bool {
-	if m.n < 2 || len(bars) < m.n || bars[m.n-1].T != m.lastTime {
+	if m.parent != nil || m.n < 2 || len(bars) < m.n || bars[m.n-1].T != m.lastTime {
 		return false
 	}
 	if m.env.Ticker != env.Ticker || m.env.IntervalMs != env.IntervalMs ||
@@ -340,7 +346,27 @@ func (m *Machine) samePrefix(bars []market.Bar, env Env) bool {
 		math.Float64bits(m.env.Tick) != math.Float64bits(env.Tick) {
 		return false
 	}
-	return m.prefix.matches(bars[:m.n-1])
+	return m.prefix.matches(bars[:m.n-1]) && (!m.usedDay || m.sameCalendar(env))
+}
+
+// Closures with the same code can capture different calendars. Verify the
+// dates the script actually used. A failing callback is rerun at its bar so
+// the VM reports the ordinary script error and location.
+func (m *Machine) sameCalendar(env Env) (same bool) {
+	if env.DayOf == nil || m.env.DayOf == nil {
+		return env.DayOf == nil && m.env.DayOf == nil
+	}
+	defer func() {
+		if recover() != nil {
+			same = false
+		}
+	}()
+	for t, day := range m.tradingDays {
+		if env.DayOf(t) != day {
+			return false
+		}
+	}
+	return true
 }
 
 // setInputs is m's inputs from the script's defaults and in, and whether they
@@ -376,7 +402,12 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 	if from == m.n && from > 0 {
 		from--
 	}
-	if from > 0 && (len(bars) < m.n || from > len(bars)-1 || bars[m.n-1].T != m.lastTime) {
+	// A script telling the last confirmed history bar apart needs the
+	// history run again when that bar moves: the history resized, or the
+	// newest bar went from realtime to closed.
+	resized := len(bars) != m.n
+	redrawHistory := s.lastHistory && (resized || m.env.LastClosed != env.LastClosed)
+	if from > 0 && (len(bars) < m.n || from > len(bars)-1 || bars[m.n-1].T != m.lastTime || redrawHistory) {
 		from = 0
 	}
 	m.deadline = time.Now().Add(runBudget)
@@ -407,6 +438,7 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 		m.savedStrat, m.savedAt, m.savedObjectID = nil, -1, 0
 		m.Strategy = nil
 		m.AlertCalls, m.Logs = nil, nil
+		m.usedDay, m.tradingDays = false, nil
 		if m.strat != nil {
 			m.strat.signals = nil
 		}

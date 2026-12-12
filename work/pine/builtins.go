@@ -1735,8 +1735,15 @@ func (m *Machine) tick() float64 {
 }
 
 func (m *Machine) dayOf(t int64) int64 {
+	root := m.root()
+	root.usedDay = true
 	if m.env.DayOf != nil {
-		return m.env.DayOf(t)
+		day := m.env.DayOf(t)
+		if root.tradingDays == nil {
+			root.tradingDays = map[int64]int64{}
+		}
+		root.tradingDays[t] = day
+		return day
 	}
 	return time.UnixMilli(t).In(m.env.Loc).Truncate(24 * time.Hour).UnixMilli()
 }
