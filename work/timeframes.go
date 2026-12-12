@@ -47,7 +47,7 @@ func (a *application) intervalBar(t *ui.Theme, k palette) {
 	// A width of its own: restyled, a label is laid out again in the width the
 	// last frame left it, which can come out a hair short, and 5分 wrapped.
 
-	w := ui.ShapeText(iv.name(), mygostyle.Of(mygostyle.FontSize(13), mygostyle.FontWeight(600)), 0).Width
+	w := ui.Current().ShapeText(iv.name(), mygostyle.Of(mygostyle.FontSize(13), mygostyle.FontWeight(600)), 0).Width
 	b.Children(func() {
 		ui.Row().Style(mygostyle.Height(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
 			if !row {
@@ -171,7 +171,7 @@ func (a *application) intervalChip(t *ui.Theme, k palette, iv interval) {
 	}
 	// As wide as it is bold, whichever it is: picking another moves nothing.
 
-	w := ui.ShapeText(iv.name(), mygostyle.Of(mygostyle.FontSize(13), mygostyle.FontWeight(600)), 0).Width
+	w := ui.Current().ShapeText(iv.name(), mygostyle.Of(mygostyle.FontSize(13), mygostyle.FontWeight(600)), 0).Width
 	b.Children(func() {
 		ui.Text(iv.name()).Label(lang.F("顶栏周期 %s", iv.name())).Style(mygostyle.FontSize(13), mygostyle.FontWeight(mygostyle.Weight(weight)), mygostyle.TextColor(col), mygostyle.GroupHover(mygostyle.TextColor(t.Text)), mygostyle.SingleLine(true), mygostyle.TextAlign(mygostyle.Center), mygostyle.Width(float32(math.Ceil(float64(w)))+1))
 	})
