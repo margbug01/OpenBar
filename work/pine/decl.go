@@ -749,6 +749,13 @@ func init() {
 		"syminfo.pointvalue": 1,
 		"barmerge.gaps_on":   1, "barmerge.gaps_off": 0, "barmerge.lookahead_on": 1, "barmerge.lookahead_off": 0,
 		"alert.freq_all": 0, "alert.freq_once_per_bar": 1, "alert.freq_once_per_bar_close": 2,
+		// aggressor.buy and aggressor.sell are the values aggressor_side
+		// takes, 1 and 2 as TradingView documents them.
+		"aggressor.buy": 1, "aggressor.sell": 2,
+		"backadjustment.inherit": 0, "backadjustment.off": 1, "backadjustment.on": 2,
+		"settlement_as_close.inherit": 0, "settlement_as_close.off": 1, "settlement_as_close.on": 2,
+		// runtime.calculation.mode tells a chart run from an alert run.
+		"runtime.calculation.mode.chart": 0, "runtime.calculation.mode.alert": 1,
 	}
 	for k, v := range consts {
 		builtinVars[k] = func(*compiler) cx { return konstX(v) }
@@ -770,6 +777,12 @@ func init() {
 		"ZAR": 0x26a69aff, "SEK": 0x29b6f6ff, "NOK": 0x42a5f5ff, "DKK": 0x7e57c2ff,
 	} {
 		builtinVars["currency."+name] = func(*compiler) cx { return konstX(float64(col)) }
+	}
+	// The quote and tape feeds behind bid, ask and aggressor_side are not
+	// here: the names read na, as the reference says for an unknown aggressor.
+	builtinVars["runtime.calculation.mode"] = func(*compiler) cx { return konstX(0) }
+	for _, name := range []string{"bid", "ask", "aggressor_side"} {
+		builtinVars[name] = func(*compiler) cx { return naX }
 	}
 	for _, name := range []string{"syminfo.employees", "syminfo.mincontract", "syminfo.shareholders",
 		"syminfo.shares_outstanding_float", "syminfo.shares_outstanding_total", "syminfo.recommendations_buy",

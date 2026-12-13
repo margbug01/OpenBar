@@ -1445,6 +1445,21 @@ func init() {
 	builtinFuncs["plotarrow"] = &bfn{params: []string{"series", "title", "colorup", "colordown", "offset", "minheight", "maxheight", "editable", "show_last", "display", "format", "precision", "force_overlay"}, global: true, compile: compileArrow}
 	builtinFuncs["alertcondition"] = &bfn{params: []string{"condition", "title", "message"}, global: true, compile: compileAlertCond}
 	builtinFuncs["alert"] = &bfn{params: []string{"message", "freq"}, compile: compileAlertCall}
+	// The volume footprint feed is not here either: its names read na, as the
+	// dividends and earnings fields do, and a script walks no rows.
+	naFn := func(c *compiler, a []cx, x *callX) (cx, error) { return naX, nil }
+	for _, name := range []string{"footprint.buy_volume", "footprint.sell_volume", "footprint.delta",
+		"footprint.total_volume", "footprint.poc", "footprint.vah", "footprint.val", "footprint.rows"} {
+		builtinFuncs[name] = &bfn{compile: naFn}
+	}
+	builtinFuncs["footprint.get_row_by_price"] = &bfn{params: []string{"price"}, compile: naFn}
+	for _, name := range []string{"volume_row.buy_volume", "volume_row.sell_volume", "volume_row.delta",
+		"volume_row.total_volume", "volume_row.up_price", "volume_row.down_price",
+		"volume_row.has_buy_imbalance", "volume_row.has_sell_imbalance"} {
+		builtinFuncs[name] = &bfn{params: []string{"row"}, compile: naFn}
+	}
+	// string(x) is the type cast, str.tostring under another name.
+	builtinFuncs["string"] = builtinFuncs["str.tostring"]
 	initStrategyBuiltins()
 }
 
