@@ -1,0 +1,515 @@
+[
+  {
+    "slug": "1NCc2Tdt",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\library\\1NCc2Tdt.pine"
+  },
+  {
+    "slug": "3SpCJnpg",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\3SpCJnpg.pine"
+  },
+  {
+    "slug": "6PpWBqC3",
+    "kind": "",
+    "status": "ok",
+    "hash": "71a0d3ec76090467",
+    "plots": 2,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\6PpWBqC3.pine"
+  },
+  {
+    "slug": "9AAfPsYp",
+    "kind": "",
+    "status": "ok",
+    "hash": "8603a9328d2be307",
+    "plots": 2,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\9AAfPsYp.pine"
+  },
+  {
+    "slug": "CLTg3DdB",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\CLTg3DdB.pine"
+  },
+  {
+    "slug": "ECs3wmkb",
+    "kind": "",
+    "status": "ok",
+    "hash": "262c3676baf2b666",
+    "plots": 3,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\ECs3wmkb.pine"
+  },
+  {
+    "slug": "LYCqoY7I",
+    "kind": "",
+    "status": "ok",
+    "hash": "fce49796c00bd812",
+    "plots": 2,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\LYCqoY7I.pine"
+  },
+  {
+    "slug": "Lf2yCaLc",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\Lf2yCaLc.pine"
+  },
+  {
+    "slug": "NTy4fO0s",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\library\\NTy4fO0s.pine"
+  },
+  {
+    "slug": "PlmWWi90",
+    "kind": "",
+    "status": "ok",
+    "hash": "5ada1601592cd1f7",
+    "plots": 1,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\library\\PlmWWi90.pine"
+  },
+  {
+    "slug": "Q6UmwNOC",
+    "kind": "",
+    "status": "ok",
+    "hash": "58b0c461f16462e3",
+    "plots": 15,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\Q6UmwNOC.pine"
+  },
+  {
+    "slug": "RLQNsUJr",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\library\\RLQNsUJr.pine"
+  },
+  {
+    "slug": "WzsdZ52B",
+    "kind": "",
+    "status": "ok",
+    "hash": "a5c301562abf5baa",
+    "plots": 15,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\WzsdZ52B.pine"
+  },
+  {
+    "slug": "ab_adapt",
+    "kind": "",
+    "status": "ok",
+    "hash": "b945ee65805c71e4",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\ab_adapt.pine"
+  },
+  {
+    "slug": "ab_both",
+    "kind": "",
+    "status": "ok",
+    "hash": "899230e8a25eab02",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\ab_both.pine"
+  },
+  {
+    "slug": "ab_sig",
+    "kind": "",
+    "status": "ok",
+    "hash": "e678f04634fac184",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\ab_sig.pine"
+  },
+  {
+    "slug": "azlDPnMT",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\azlDPnMT.pine"
+  },
+  {
+    "slug": "b3R8yR0W",
+    "kind": "",
+    "status": "ok",
+    "hash": "ab2432a1e4215e62",
+    "plots": 5,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\b3R8yR0W.pine"
+  },
+  {
+    "slug": "iflsDTir",
+    "kind": "",
+    "status": "ok",
+    "hash": "4b4e8128195f3def",
+    "plots": 10,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\iflsDTir.pine"
+  },
+  {
+    "slug": "mWmFK2wb",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\mWmFK2wb.pine"
+  },
+  {
+    "slug": "min_absseries",
+    "kind": "",
+    "status": "ok",
+    "hash": "b538437f382b190f",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_absseries.pine"
+  },
+  {
+    "slug": "min_chain",
+    "kind": "",
+    "status": "ok",
+    "hash": "a9d6d7a894019839",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_chain.pine"
+  },
+  {
+    "slug": "min_chain2",
+    "kind": "",
+    "status": "ok",
+    "hash": "5dbb502097ac2460",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_chain2.pine"
+  },
+  {
+    "slug": "min_chain3",
+    "kind": "",
+    "status": "ok",
+    "hash": "4a33ba45dd29b107",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_chain3.pine"
+  },
+  {
+    "slug": "min_chain4",
+    "kind": "",
+    "status": "ok",
+    "hash": "46d3ba45dd29b107",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_chain4.pine"
+  },
+  {
+    "slug": "min_clamp",
+    "kind": "",
+    "status": "ok",
+    "hash": "5dbb502097ac2460",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_clamp.pine"
+  },
+  {
+    "slug": "min_clampvar",
+    "kind": "",
+    "status": "ok",
+    "hash": "5dbb502097ac2460",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_clampvar.pine"
+  },
+  {
+    "slug": "min_fisher",
+    "kind": "",
+    "status": "ok",
+    "hash": "a9d6d7a894019839",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fisher.pine"
+  },
+  {
+    "slug": "min_fisher2",
+    "kind": "",
+    "status": "ok",
+    "hash": "7e1043be216e0625",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fisher2.pine"
+  },
+  {
+    "slug": "min_fn_abs",
+    "kind": "",
+    "status": "ok",
+    "hash": "d2119d06dc6f4026",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_abs.pine"
+  },
+  {
+    "slug": "min_fn_cos",
+    "kind": "",
+    "status": "ok",
+    "hash": "a536cd3b84633cbe",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_cos.pine"
+  },
+  {
+    "slug": "min_fn_exp",
+    "kind": "",
+    "status": "ok",
+    "hash": "93151076f8f6e384",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_exp.pine"
+  },
+  {
+    "slug": "min_fn_log",
+    "kind": "",
+    "status": "ok",
+    "hash": "5bb97877be2c148d",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_log.pine"
+  },
+  {
+    "slug": "min_fn_log10",
+    "kind": "",
+    "status": "ok",
+    "hash": "2642c6b58196dcec",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_log10.pine"
+  },
+  {
+    "slug": "min_fn_sin",
+    "kind": "",
+    "status": "ok",
+    "hash": "a73baa4e0d18a020",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_sin.pine"
+  },
+  {
+    "slug": "min_fn_sqrt",
+    "kind": "",
+    "status": "ok",
+    "hash": "3744ae3640b17f9d",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_fn_sqrt.pine"
+  },
+  {
+    "slug": "min_log",
+    "kind": "",
+    "status": "ok",
+    "hash": "30b9d05866cea4d7",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_log.pine"
+  },
+  {
+    "slug": "min_logclose",
+    "kind": "",
+    "status": "ok",
+    "hash": "5bb97877be2c148d",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_logclose.pine"
+  },
+  {
+    "slug": "min_logconst2",
+    "kind": "",
+    "status": "ok",
+    "hash": "e5bf9c2d7289c0d7",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_logconst2.pine"
+  },
+  {
+    "slug": "min_logseries",
+    "kind": "",
+    "status": "ok",
+    "hash": "0ba9f66ad3e551a9",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_logseries.pine"
+  },
+  {
+    "slug": "min_logseries2",
+    "kind": "",
+    "status": "ok",
+    "hash": "501d372fc70f14b1",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_logseries2.pine"
+  },
+  {
+    "slug": "min_nonvar",
+    "kind": "",
+    "status": "ok",
+    "hash": "902abf085f4e8088",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_nonvar.pine"
+  },
+  {
+    "slug": "min_nz",
+    "kind": "",
+    "status": "ok",
+    "hash": "6880e601592cd1f7",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_nz.pine"
+  },
+  {
+    "slug": "min_recur",
+    "kind": "",
+    "status": "ok",
+    "hash": "902abf085f4e8088",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_recur.pine"
+  },
+  {
+    "slug": "min_rsi",
+    "kind": "",
+    "status": "ok",
+    "hash": "75062b44e34ff90b",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_rsi.pine"
+  },
+  {
+    "slug": "min_seriesdiv",
+    "kind": "",
+    "status": "ok",
+    "hash": "b538437f382b190f",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_seriesdiv.pine"
+  },
+  {
+    "slug": "min_seriesfn",
+    "kind": "",
+    "status": "ok",
+    "hash": "00322537d467944d",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_seriesfn.pine"
+  },
+  {
+    "slug": "min_sqrtseries",
+    "kind": "",
+    "status": "ok",
+    "hash": "467055a95305a185",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_sqrtseries.pine"
+  },
+  {
+    "slug": "min_vis",
+    "kind": "",
+    "status": "ok",
+    "hash": "6880e601592cd1f7",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\min_vis.pine"
+  },
+  {
+    "slug": "oiHsvLAC",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\library\\oiHsvLAC.pine"
+  },
+  {
+    "slug": "oly9BAzw",
+    "kind": "",
+    "status": "ok",
+    "hash": "3e7682942f170f47",
+    "plots": 9,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\oly9BAzw.pine"
+  },
+  {
+    "slug": "oreMN5Jb",
+    "kind": "",
+    "status": "ok",
+    "hash": "b4794536ea9fda05",
+    "plots": 9,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\oreMN5Jb.pine"
+  },
+  {
+    "slug": "phjIsq8Z",
+    "kind": "",
+    "status": "ok",
+    "hash": "f4e7214eddabab5f",
+    "plots": 1,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\phjIsq8Z.pine"
+  },
+  {
+    "slug": "qCIut6bh",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\qCIut6bh.pine"
+  },
+  {
+    "slug": "qYAgdqji",
+    "kind": "",
+    "status": "ok",
+    "hash": "38ca0601f8c03583",
+    "plots": 6,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\qYAgdqji.pine"
+  },
+  {
+    "slug": "sy93rBcS",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\sy93rBcS.pine"
+  },
+  {
+    "slug": "uA8owAFd",
+    "kind": "",
+    "status": "ok",
+    "hash": "40654fe5046832ce",
+    "plots": 18,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\.pine-corpus\\indicator\\uA8owAFd.pine"
+  }
+]

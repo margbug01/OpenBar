@@ -1,0 +1,29 @@
+[
+  {
+    "slug": "math_utils",
+    "kind": "",
+    "status": "ok",
+    "hash": "af61654c85fdbc57",
+    "plots": 0,
+    "warnings": 1,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\src\\pine\\corpus\\scripts\\library\\math_utils.pine"
+  },
+  {
+    "slug": "rsi_sma",
+    "kind": "",
+    "status": "ok",
+    "hash": "8a9472f590f28e7e",
+    "plots": 2,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\src\\pine\\corpus\\scripts\\indicator\\rsi_sma.pine"
+  },
+  {
+    "slug": "sma_cross",
+    "kind": "",
+    "status": "ok",
+    "hash": "ba835218eba186e4",
+    "plots": 0,
+    "warnings": 0,
+    "source": "C:\\Users\\John\\Desktop\\degenview\\src\\pine\\corpus\\scripts\\strategy\\sma_cross.pine"
+  }
+]

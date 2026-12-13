@@ -1,0 +1,60 @@
+
+running 1 test
+rsi_sma    ok             warnings=0   plots=2/1967 values=8a9472f590f28e7e markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=0 
+sma_cross  ok             warnings=0   plots=0/0 values=ba835218eba186e4 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=27 
+math_utils ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=0 
+  oly9BAzw took 199.18ms
+oly9BAzw   ok             warnings=2   plots=2/2000 values=4e36e365b4c04880 markers=0 bg=0 fills=1 lines=5 labels=5 boxes=0 tables=1 alerts=186 trades=0 
+  LYCqoY7I took 552.09ms
+LYCqoY7I   ok             warnings=0   plots=2/701 values=fce49796c00bd812 markers=0 bg=0 fills=0 lines=0 labels=39 boxes=22 tables=1 alerts=112 trades=0 
+  qYAgdqji took 118.34ms
+qYAgdqji   ok             warnings=0   plots=6/150 values=38ca0601f8c03583 markers=0 bg=2 fills=0 lines=70 labels=50 boxes=40 tables=0 alerts=125 trades=0 
+  Q6UmwNOC took 123.42ms
+Q6UmwNOC   ok             warnings=0   plots=8/6961 values=d557a88034b8363c markers=2 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=36 trades=0 
+  6PpWBqC3 took 70.05ms
+6PpWBqC3   ok             warnings=0   plots=2/0 values=71a0d3ec76090467 markers=2 bg=0 fills=0 lines=3 labels=3 boxes=0 tables=0 alerts=16 trades=0 
+  b3R8yR0W took 83.71ms
+b3R8yR0W   ok             warnings=19  plots=5/3255 values=ab2432a1e4215e62 markers=0 bg=0 fills=2 lines=5 labels=5 boxes=0 tables=1 alerts=7 trades=0 
+  azlDPnMT took 99.35ms
+azlDPnMT   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=2 fills=0 lines=4 labels=7 boxes=0 tables=1 alerts=4 trades=0 
+  ECs3wmkb took 206.21ms
+ECs3wmkb   ok             warnings=8   plots=3/3000 values=262c3676baf2b666 markers=0 bg=0 fills=0 lines=5 labels=5 boxes=1 tables=1 alerts=16 trades=0 
+  WzsdZ52B took 220.86ms
+WzsdZ52B   ok             warnings=0   plots=15/12116 values=89b3b67e9d31e5f3 markers=0 bg=0 fills=0 lines=4 labels=57 boxes=0 tables=1 alerts=124 trades=0 
+  oreMN5Jb took 230.27ms
+oreMN5Jb   ok             warnings=1   plots=9/6889 values=b4794536ea9fda05 markers=2 bg=0 fills=3 lines=57 labels=133 boxes=38 tables=1 alerts=76 trades=0 
+  9AAfPsYp took 40.85ms
+9AAfPsYp   ok             warnings=0   plots=2/230 values=8603a9328d2be307 markers=2 bg=0 fills=0 lines=40 labels=10 boxes=0 tables=1 alerts=10 trades=0 
+  qCIut6bh took 84.47ms
+qCIut6bh   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=50 labels=43 boxes=4 tables=1 alerts=200 trades=0 
+  phjIsq8Z took 143.48ms
+phjIsq8Z   ok             warnings=0   plots=1/998 values=6afc0e57e2c8dcf6 markers=6 bg=0 fills=0 lines=84 labels=0 boxes=0 tables=0 alerts=200 trades=0 
+  CLTg3DdB took 233.68ms
+CLTg3DdB   ok             warnings=1   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=10 labels=7 boxes=3 tables=1 alerts=9 trades=0 
+  Lf2yCaLc took 92.63ms
+Lf2yCaLc   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=3 tables=0 alerts=153 trades=0 
+  uA8owAFd took 447.11ms
+uA8owAFd   ok             warnings=0   plots=18/16010 values=ac6be570f1a391b8 markers=0 bg=0 fills=0 lines=6 labels=5 boxes=5 tables=2 alerts=5 trades=0 
+  iflsDTir took 123.43ms
+iflsDTir   ok             warnings=4   plots=10/7784 values=9b9fb52553201411 markers=2 bg=0 fills=0 lines=0 labels=2 boxes=0 tables=1 alerts=0 trades=0 
+  sy93rBcS took 99.63ms
+sy93rBcS   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=0 
+  mWmFK2wb took 240.11ms
+mWmFK2wb   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=28 labels=28 boxes=2 tables=1 alerts=57 trades=0 
+  3SpCJnpg took 298.17ms
+3SpCJnpg   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=1 fills=0 lines=0 labels=0 boxes=0 tables=2 alerts=0 trades=0 
+  RLQNsUJr took 8.34ms
+RLQNsUJr   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=0 
+  1NCc2Tdt took 8.37ms
+1NCc2Tdt   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=0 
+  PlmWWi90 took 41.17ms
+PlmWWi90   ok             warnings=0   plots=1/1000 values=5ada1601592cd1f7 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=1 alerts=0 trades=0 
+  oiHsvLAC took 15.38ms
+oiHsvLAC   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=0 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=1 alerts=0 trades=0 
+  NTy4fO0s took 79.78ms
+NTy4fO0s   ok             warnings=0   plots=0/0 values=af61654c85fdbc57 markers=6 bg=0 fills=0 lines=0 labels=0 boxes=0 tables=0 alerts=0 trades=0 
+Pine corpus: 25 scripts checked
+test pine::tests::corpus::corpus_matches_expectations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10894 filtered out; finished in 4.01s
+
