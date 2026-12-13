@@ -24,13 +24,14 @@
 `decl.go` 的 Pine **prelude** —— 和早先漏掉 `setters[T]` 是同一类错误。
 `ta.mfi` 的平窗/零下流量边界按 DegenView 的实测规则修正为 100。
 
-**API 面按编译探针实测已 100% 认识**：从 DegenView 源码抽出的 734 个 `ns.member` 名字里，716 个已知
-（其中 14 个数据源字段读 na），18 个是 DegenView 自测的假名、泛型构造的裸形式、前缀片段或字段样例（详见第 3 节）。
-原先把 20 个命名空间的未知成员静默当 na 的 `skipped` 表已删除，拼错名字现在与 TradingView 一样是编译错误。
+**API 面按官方 v6 reference 实测已 100% 认识**：系统代理取到 reference 页面，948 个条目拆出
+**866 个 API 名字**（函数 475、变量 163、常量 243 去重后），编译探针逐个验证，**866 个全部认识、0 缺失**；
+其中 34 个是本地没有的 feed（`dividends/earnings/splits` 14 个、`bid`/`ask`/`aggressor_side`、
+`footprint.*` 9 个、`volume_row.*` 8 个），读 na（详见第 3 节）。
 
-本版数字在 `feat/pine-own-v18`（HEAD `617b246`，自己实现的解释器替换 v0.18 版之后）上重测：
-总数从 736 降到 734，是 DegenView 侧源码更新后少了两条测试字面量（`ta.nonexistent`、`ta.percentile_`），
-不是我们丢了名字。
+原先把 20 个命名空间的未知成员静默当 na 的 `skipped` 表已删除，拼错名字现在与 TradingView 一样是编译错误。
+上一版用的是 DegenView registry 的字面量代理名单（734 个带点名字），官方 reference 到手后已改为官方口径；
+两者差异见 3.1。
 
 当前真正的缺口都是引擎能力，不再是名字：
 
@@ -64,86 +65,77 @@
 
 ---
 
-## 3. API 面实测覆盖（编译探针）
+## 3. API 面实测覆盖（官方 v6 reference + 编译探针）
 
-**方法**：从 `degenview/src/pine` 的全部 `*.rs`（排除 `*test*`）里抽 `"ns.member"` 字符串字面量，
-按命名空间白名单过滤，得到 **734 个名字**；再对 OpenBar 逐个做**编译探针**：`x = name()` 与
-`x = name`（必要时带接收者 `r = array.new_float(1,0); r.member()`），报「不认识」即缺失。
-判定还先查 `builtinVars`/`builtinFuncs`/`arrOps`/`objMethods`/container 分派，避免表驱动注册被误判。
+**官方 reference 已取到**：TradingView 页面本机直连被拒，但**系统代理**（`http://127.0.0.1:7890`）通；
+打开 `https://www.tradingview.com/pine-script-reference/v6/` 后页面渲染出 **948 个条目**。按条目
+`data-id` 的前缀取 API 名字：`fun_` 475 个函数、`var_` 163 个变量、`const_` 243 个常量；
+`type_` 20、`kw_` 16、`op_` 21、`an_` 10 分别是类型、语法关键字、运算符和注解，不算 API 名字。
+去重后得到 **866 个名字**，这就是 v6 的 API 面。
 
-DegenView 的 registry 自述「对照 v6 reference 双向校验」，所以这 734 个名字就是可用的官方 API 代理面
-（本机访问 tradingview.com 被网络策略拒绝，无法直取 reference 原文）。
+**方法**：在 `work/pine` 用临时测试（读 `PINE_PROBE=<清单文件>`）逐个 `pine.Compile`：
+`x = name()`、`x = name`，容器与绘图对象的成员再补 `ns.member(r)` 与 `r.member()` 两种形式
+（Pine 的 `map.get(m, k)` 与 `m.get(k)` 都合法，只测零参数会把前者误判成缺失）。报「不认识」才算缺失，
+缺参数、类型不符这类错误说明名字已经认识。
 
-**结果：734 个名字中 716 个已知（97.5%）；18 个不是 API。**
-数据源字段（`dividends`/`earnings`/`splits` 共 14 个）也是已知名字，只是读 na。
+**结果：866 个名字全部认识，0 缺失。**
 
-其中 3 个泛型构造（`array.new`/`map.new`/`matrix.new`）单测裸形式 `name()` 会失败，
-因为 Pine 的真实写法是 `array.new<float>()`；用真实写法跑 `cmd/pinecheck` 三个都是 `Status: OK`。
+其中 20 个名字对应本地没有的 feed，读 na：
+`bid`、`ask`、`aggressor_side`，`footprint.*` 9 个（`buy_volume`、`sell_volume`、`delta`、
+`total_volume`、`poc`、`vah`、`val`、`rows`、`get_row_by_price`），`volume_row.*` 8 个
+（`buy_volume`、`sell_volume`、`delta`、`total_volume`、`up_price`、`down_price`、
+`has_buy_imbalance`、`has_sell_imbalance`）。`dividends`/`earnings`/`splits` 的 14 个字段同样读 na。
 
-| namespace | 总数 | 已知 | 缺失 |
-|---|---|---|---|
-| ta | 68 | 67 | 1（nope） |
-| currency | 58 | 58 | 0 |
-| array | 53 | 50 | 3（new、new_、nope） |
-| strategy | 50 | 48 | 2（convert_、nope） |
-| label | 44 | 44 | 0 |
-| matrix | 43 | 40 | 3（is_、new、nope） |
-| syminfo | 41 | 40 | 1（nope） |
-| box | 30 | 30 | 0 |
-| math | 29 | 28 | 1（nope） |
-| line | 28 | 28 | 0 |
-| color | 24 | 24 | 0 |
-| table | 24 | 24 | 0 |
-| str | 19 | 18 | 1（nope） |
-| timeframe | 15 | 14 | 1（nope） |
-| plot | 14 | 14 | 0 |
-| input | 13 | 13 | 0 |
-| chart | 12 | 12 | 0 |
-| map | 12 | 10 | 2（new、nope） |
-| request | 12 | 12 | 0 |
-| shape | 12 | 12 | 0 |
-| position | 10 | 9 | 1（entryPrice） |
-| text | 10 | 10 | 0 |
-| session | 9 | 9 | 0 |
-| ticker | 9 | 9 | 0 |
-| barstate | 8 | 7 | 1（nope） |
-| dayofweek | 7 | 7 | 0 |
-| display | 7 | 7 | 0 |
-| earnings | 7 | 7 | 0 |
-| linefill | 6 | 6 | 0 |
-| size | 6 | 6 | 0 |
-| dividends | 5 | 5 | 0 |
-| format | 5 | 5 | 0 |
-| location | 5 | 5 | 0 |
-| alert | 4 | 3 | 1（freq_nope） |
-| barmerge | 4 | 4 | 0 |
-| extend | 4 | 4 | 0 |
-| adjustment | 3 | 3 | 0 |
-| hline | 3 | 3 | 0 |
-| log | 3 | 3 | 0 |
-| polyline | 3 | 3 | 0 |
-| scale | 3 | 3 | 0 |
-| yloc | 3 | 3 | 0 |
-| font | 2 | 2 | 0 |
-| order | 2 | 2 | 0 |
-| splits | 2 | 2 | 0 |
-| xloc | 2 | 2 | 0 |
-| runtime | 1 | 1 | 0 |
+| namespace | 名字数 | 已知 | namespace | 名字数 | 已知 |
+|---|---|---|---|---|---|
+| strategy | 96 | 96 | text | 10 | 10 |
+| ta | 67 | 67 | footprint | 9 | 9 |
+| （全局） | 60 | 60 | position | 9 | 9 |
+| currency | 56 | 56 | session | 9 | 9 |
+| array | 55 | 55 | ticker | 9 | 9 |
+| matrix | 49 | 49 | volume_row | 8 | 8 |
+| label | 43 | 43 | barstate | 7 | 7 |
+| syminfo | 40 | 40 | dayofweek | 7 | 7 |
+| box | 30 | 30 | display | 7 | 7 |
+| line | 28 | 28 | earnings | 7 | 7 |
+| math | 28 | 28 | linefill | 6 | 6 |
+| color | 24 | 24 | size | 6 | 6 |
+| table | 23 | 23 | dividends | 5 | 5 |
+| str | 18 | 18 | format | 5 | 5 |
+| chart | 16 | 16 | location | 5 | 5 |
+| plot | 14 | 14 | barmerge | 4 | 4 |
+| timeframe | 14 | 14 | extend | 4 | 4 |
+| input | 13 | 13 | runtime | 4 | 4 |
+| shape | 12 | 12 | adjustment / alert / backadjustment / hline / log / polyline / scale / settlement_as_close / yloc | 各 3 | 3 |
+| map | 11 | 11 | aggressor / font / order / splits / xloc | 各 2 | 2 |
+| request | 11 | 11 | | | |
 
-- **18 个「缺失」全部不是 API**，分四类：
-  1. 11 个自测负例假名：`ta.nope`、`math.nope`、`str.nope`、`array.nope`、`map.nope`、
-     `matrix.nope`、`syminfo.nope`、`timeframe.nope`、`barstate.nope`、`strategy.nope`、`alert.freq_nope`；
-  2. 3 个前缀片段：`array.new_`（`array.new_float` 等的前缀）、`matrix.is_`（`matrix.is_square` 等的前缀）、
-     `strategy.convert_`（`convert_to_account`/`convert_to_symbol` 的前缀），对应的真实成员都已实现；
-  3. 3 个泛型构造的裸形式 `array.new`/`map.new`/`matrix.new`（真实写法带 `<type>`，已实测通过）；
-  4. `position.entryPrice` 是 DegenView 调试器「任意表达式」用例里的字段访问样例。
-- **14 个数据源字段**（`dividends` 5、`earnings` 7、`splits` 2）是已知名字，读 na，因为没有这些 feed。
+（`array.new<type>`、`map.new<type,type>`、`matrix.new<type>` 三个泛型构造在 reference 里带
+`<type>` 后缀，探针按真实写法 `array.new<float>()` 验证通过。）
 
-**结论：DegenView registry 列的 v6 名字，OpenBar 已全部认识（除数据源字段）。**
+### 与上一版（DegenView 代理名单）的差异
 
-复现方式：在 `degenview/src/pine` 用 `rg` 抽 `"ns.member"` 字面量并按命名空间白名单过滤得到名字清单，
-再在 `work/pine` 用临时测试（读 `PINE_PROBE=<清单文件>`，逐个 `pine.Compile` 并分类 func/value/missing）
-跑一遍，跑完删除该文件。这一轮在 `feat/pine-own-v18` 的 HEAD `617b246` 上重跑，数字如上。
+上一版用 `rg` 抽 `degenview/src/pine` 的字面量，得到 734 个带点名字、716 已知、18 个非 API。
+拿到官方 reference 后口径更清了，两者的差不是「谁漏了名字」，而是名单来源不同：
+
+- 官方面有 **60 个不带点的全局名字**（`open`、`plot`、`indicator`、`na`、`nz`、`timestamp`、
+  `strategy`、`line`…），DegenView 的字面量抽取只取带点形式，天然没有；
+- DegenView 大量名字是 `format!`/前缀拼出来的（`strategy.closedtrades.*`、`strategy.opentrades.*`、
+  `strategy.risk.*`、`matrix.is_*`、`array.new_*`），字面量抽取抓不到，**97 个带点名字**因此缺席；
+- DegenView 引擎没有 v6 新增的 `footprint.*`、`volume_row.*`、`bid`/`ask`、`aggressor_side`、
+  `backadjustment.*`、`settlement_as_close.*`、`runtime.calculation.mode.*`，所以它也不是完整的
+  v6 参考面。
+
+上一版把那 18 个「非 API」也解释过了：11 个 `*.nope` 自测负例、3 个前缀片段、3 个泛型裸形式、
+1 个调试器字段样例。官方 reference 里一个都没有，佐证它们确实不是 API。
+
+```
+# 复现：页面取名字
+# 系统代理打开 v6 reference，取 .tv-pine-reference-item[data-id] 的 948 个 id
+# 再去掉 type_/kw_/op_/an_ 前缀、去掉 fun_/var_/const_，去重 → 866
+# 复现：编译探针
+cd work && PINE_PROBE=../pine-v6-names.txt go test ./pine -run TestProbe
+```
 
 ### 本轮补齐的名字
 
@@ -157,6 +149,11 @@ DegenView 的 registry 自述「对照 v6 reference 双向校验」，所以这 
 | `syminfo.employees/mincontract/shares_outstanding_*/recommendations_*/target_price_*`、`syminfo.main_tickerid` | 基本面读 na，`main_tickerid` 给当前 ticker |
 | `currency.*` 全部 58 个货币码 | 已有配色的保持，其余给统一色（表格单元格不再 na） |
 | `text.format_bold/italic`、`text.wrap_auto/none`、`font.family_default/monospace`、`scale.left/none/right`、`session.regular/extended`、`adjustment.none/splits/dividends` | 之前缺的常量 |
+| `aggressor.buy/sell`（1/2）、`aggressor_side`（na）、`backadjustment.*`、`settlement_as_close.*` | v6 新增的成交方向与复权枚举 |
+| `runtime.calculation.mode` 与 `.chart`/`.alert` | 图表跑与告警跑的不同模式 |
+| `bid`、`ask` | 报价 feed 没有，读 na |
+| `footprint.*` 9 个、`volume_row.*` 8 个 | 量价分布 feed 没有，读 na |
+| `string(x)` | 类型转换，等同 `str.tostring` |
 
 **命名空间封闭性已对齐**：`decl.go` 里那份「跳过常量」的 `skipped` 表已经删掉，
 现在 `label.nope`、`strategy.nope` 这类拼错与 TradingView 一样是**编译错误**，不再静默变 na。
@@ -170,7 +167,7 @@ API 面已齐，剩下的都是**引擎能力**而非名字：
 
 | 类别 | 内容 |
 |---|---|
-| 数据层 | `request.footprint`（细周期聚合量价分布）、`request.currency_rate`；`dividends/earnings/splits` 等字段读 na（两边一致） |
+| 数据层 | 量价分布（`footprint.*`/`volume_row.*`/`request.footprint`）、报价（`bid`/`ask`/`aggressor_side`）、汇率（`request.currency_rate`）、基本面与分红（`dividends/earnings/splits` 14 个字段）都没有来源，名字认识、读 na |
 | 实时回滚 | DegenView 的 checkpoint/rewind 连订单、持仓、成交一起回滚，才是 `varip` 的真语义；我们仍把 `varip` 当作 `var`，没有 tick 模型 |
 | 调试与分析 | 断点单步/watch、语句与函数级计时，DegenView 有，我们没有 |
 | 语义长尾 | DegenView 的 `docs/pine-ta-parity.md` 记录了条件调用、空洞、平窗等逐 bar 规则；我们的 prelude 来自 TradingView 参考 Pine，常规路径已对上，这些边界还没用他们的 fixture 全量双向校验 |
