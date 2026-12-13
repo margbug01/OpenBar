@@ -1,6 +1,6 @@
 # Pine 引擎对照：OpenBar vs DegenView
 
-日期：2026-12-10，2026-12-11 更新，2026-12-13 在 `feat/pine-own-v18` 上复测　对象：`work/pine`（OpenBar，Go）↔ `degenview/src/pine`（DegenView，Rust，~75k 行）
+日期：2026-12-10，2026-12-11 更新，2026-12-13 在 `feat/pine-own-v18` 上复测　对象：`work/pine`（OpenBar，Go）↔ `degenview/src/pine`（DegenView，Rust，95.7k 行）
 
 ## 方法说明（重要）
 
