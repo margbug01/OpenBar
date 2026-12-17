@@ -76,6 +76,7 @@ OpenBar combines **10 global asset classes** in one instant symbol search (<kbd>
 - **Local storage paths**:
   - Settings, watchlists, drawings, alerts, layouts: Windows `%APPDATA%\OpenBar\settings.json`, macOS `~/Library/Application Support/OpenBar/settings.json`.
   - Icon & symbol cache: Windows `%LOCALAPPDATA%\OpenBar`, macOS `~/Library/Caches/OpenBar`.
+  - Historical bars are cached under `klines/` in the icon and symbol cache directory. Cached charts appear before the live refresh completes. Only watchlisted symbols save bars; removing a symbol from every watchlist keeps its cache for 24 hours, and adding it back cancels removal. **Settings › Cache manager** shows disk usage and intervals, clears a symbol after confirmation, and sets a per-file limit of 1–1024 MiB, with a 10 MiB default. The next read or write applies a changed limit and keeps the newest bars. Evicted history can be downloaded again.
 
 </details>
 

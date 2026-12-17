@@ -77,6 +77,7 @@ OpenBar 在同一个全局搜索框（<kbd>⌘K</kbd> 或直接打字）和自�
 - **配置与缓存位置**：
   - 设置、自选、画线、警报与布局：Windows `%APPDATA%\OpenBar\settings.json`，macOS `~/Library/Application Support/OpenBar/settings.json`。
   - 图标与清单缓存：Windows `%LOCALAPPDATA%\OpenBar`，macOS `~/Library/Caches/OpenBar`。
+  - 历史 K 线保存在图标与清单缓存目录下的 `klines/`。打开图表时先显示缓存，再刷新实时数据。仅自选标的写入缓存；移出所有自选列表后保留 24 小时，重新加入会取消清理。「设置 › 缓存管理」可查看占用与周期、确认清理标的，并设置 1–1024 MiB 的单文件上限，默认 10 MiB。新上限在下次读写时生效，保留最新 K 线；淘汰的历史数据可重新下载。
 
 </details>
 

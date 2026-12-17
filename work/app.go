@@ -99,25 +99,28 @@ type application struct {
 	clock                                 int64   // Binance's clock minus this machine's, ms
 
 	// The watchlist and the search.
-	infos     map[string]market.Symbol
-	quotes    map[string]market.Ticker
-	all       []market.Ticker
-	allState  int             // 0 not asked, 1 loading, 2 loaded, 3 failed
-	perps     []market.Ticker // every perpetual, for the search
-	perpState int             // as allState
-	others    []market.Ticker // the other exchanges' markets, for the search
-	query     string          // what is typed in the search box
-	qb        searchBox       // the box's caret, selection and composition
-	stopWatch context.CancelFunc
-	icons     icons                          // the coins' icons
-	usFound   map[string][]market.Instrument // Yahoo's answers for US stocks, by query, until usList is in
-	usNames   map[string]string              // the stocks' names, from those answers
-	usAsking  string                         // the query being asked
-	zhFound   map[string][]market.Instrument // what Eastmoney's search found for queries in Chinese, by query
-	zhNames   map[string]string              // the US stocks' Chinese names, from those answers
-	zhAsking  string                         // the query being asked
-	us        stockDir                       // the US stocks and ETFs, from Nasdaq's list
-	nse       stockDir                       // India's NSE shares, from the NSE's list
+	infos          map[string]market.Symbol
+	quotes         map[string]market.Ticker
+	all            []market.Ticker
+	allState       int             // 0 not asked, 1 loading, 2 loaded, 3 failed
+	perps          []market.Ticker // every perpetual, for the search
+	perpState      int             // as allState
+	others         []market.Ticker // the other exchanges' markets, for the search
+	query          string          // what is typed in the search box
+	qb             searchBox       // the box's caret, selection and composition
+	stopWatch      context.CancelFunc
+	icons          icons // the coins' icons
+	klines         klineCache
+	stopKlineCache context.CancelFunc
+	klineView      klineCacheView
+	usFound        map[string][]market.Instrument // Yahoo's answers for US stocks, by query, until usList is in
+	usNames        map[string]string              // the stocks' names, from those answers
+	usAsking       string                         // the query being asked
+	zhFound        map[string][]market.Instrument // what Eastmoney's search found for queries in Chinese, by query
+	zhNames        map[string]string              // the US stocks' Chinese names, from those answers
+	zhAsking       string                         // the query being asked
+	us             stockDir                       // the US stocks and ETFs, from Nasdaq's list
+	nse            stockDir                       // India's NSE shares, from the NSE's list
 	// oandaList are the markets the OANDA account has, read with its token;
 	// oandaKinds is the section of the search each is filed under.
 	oandaList    []market.Instrument
@@ -240,6 +243,7 @@ type application struct {
 	beforeAPI        bool
 	beforeAPIPort    int
 	apiPortInput     string
+	klineCacheInput  string
 	settingsRevision int
 
 	// The settings dialog's 下单确认 switches are inverted from the stored
@@ -431,6 +435,7 @@ func maxDrawingID(all map[string][]drawing) (id int64) {
 }
 
 func (a *application) start() {
+	a.startKlineCache()
 	// A day-old price step is still right. Load them before the charts and
 	// the quotes start so neither asks the exchange for symbols we know.
 	if refresh := a.loadSymbolInfoCache(); len(refresh) > 0 {
@@ -518,6 +523,9 @@ func (a *application) openHiddenTabs() {
 
 // shutdown cancels background scans, compare streams, order book polling, and the local API server when the window closes.
 func (a *application) shutdown() {
+	if a.stopKlineCache != nil {
+		a.stopKlineCache()
+	}
 	for _, cl := range a.allCells() {
 		a.on(cl, a.park)
 	}
@@ -566,6 +574,7 @@ func (a *application) refreshQuoteContext() {
 // dialog is open the chart is saved as it was: what the dialog shows is
 // 确认's to keep.
 func (a *application) save() {
+	a.syncKlinePolicy()
 	a.syncIndicatorAlerts()
 	if a.chartContext != nil {
 		a.refreshQuoteContext()
@@ -675,16 +684,28 @@ func (a *application) open(sym, iv string) {
 		a.syncGEX()
 	}
 	key := a.feedKey(sym, iv)
-	if a.joinFeed(key) {
+	cacheDeleted := false
+	var cacheGroup uint64
+	if a.icons.dir != "" {
+		source, kind, profile := a.klineProfile(sym)
+		cacheKey := klineCacheKey{Source: source, Market: kind, Symbol: sym, Interval: intradayOf(iv), Profile: profile}
+		root := filepath.Join(a.icons.dir, "klines")
+		cacheDeleted = a.klines.wasCached(cacheKey, root) && !a.klines.has(cacheKey, root)
+		cacheGroup = a.klines.ticket(cacheKey.group()).Group
+		if existing := a.feeds[key]; existing != nil && existing.cacheGroup != cacheGroup {
+			cacheDeleted = true
+		}
+	}
+	if !cacheDeleted && a.joinFeed(key) {
 		return
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	f := &sharedFeed{key: key, stop: stop, cells: []*cell{a.cell}}
+	f := &sharedFeed{key: key, stop: stop, cells: []*cell{a.cell}, cacheGroup: cacheGroup}
 	a.feeds[key], a.share = f, f
 	feed := a.barFeed(sym)
 	_, known := a.infos[sym]
 	a.spawn(func() { a.feed(ctx, f, feed, sym, iv, !known) })
-	if fu, ok := feed.(market.Funder); ok && market.IsPerp(sym) {
+	if fu, ok := a.barFeedOf(sym).(market.Funder); ok && market.IsPerp(sym) {
 		a.spawn(func() { a.followFunding(ctx, f, fu, sym) })
 	}
 }
@@ -753,33 +774,68 @@ func (a *application) feed(ctx context.Context, f *sharedFeed, feed market.Feed,
 	if needInfo {
 		go a.lookup(ctx, []string{sym})
 	}
-	bars, err := feed.Klines(ctx, sym, iv, 0, firstPageBars)
+	previewed := false
+	bars, err := initialKlines(ctx, feed, sym, iv, firstPageBars, func(cached []market.Bar) {
+		previewed = true
+		a.postStream(sym, nil, func() {
+			f.preview = true
+			page := &feedPage{bars: cached}
+			a.each(f, func() {
+				a.feedPage, a.bars, a.loading, a.atStart = page, page.bars, false, len(cached) < firstPageBars
+				a.historyChanged()
+			})
+		})
+	})
 	if ctx.Err() != nil {
 		return
 	}
+	initialBars, initialErr := bars, err
 	a.postStream(sym, nil, func() {
-		if err != nil && a.feeds[f.key] == f {
+		if previewed && initialErr != nil {
+			a.each(f, func() { a.stream = reconnecting })
+			return
+		}
+		if initialErr != nil && a.feeds[f.key] == f {
 			delete(a.feeds, f.key)
 		}
-		page := &feedPage{bars: slices.Clone(bars)}
+		if previewed {
+			a.refreshPreview(f, initialBars, sym, iv)
+			return
+		}
+		page := &feedPage{bars: slices.Clone(initialBars)}
 		a.each(f, func() {
 			a.loading = false
-			if err != nil {
-				a.err = shorten(errText(err), 160)
+			if initialErr != nil {
+				a.err = shorten(errText(initialErr), 160)
 				return
 			}
-			a.feedPage, a.bars, a.atStart = page, page.bars, len(bars) < firstPageBars
+			a.feedPage, a.bars, a.atStart = page, page.bars, len(initialBars) < firstPageBars
 			a.historyChanged()
 			if a.cell == a.activeCell() {
 				a.strategySignalHook()
 			}
 		})
-		if err == nil {
-			a.seedIndicatorAlerts(sym, iv, bars)
+		if initialErr == nil {
+			a.seedIndicatorAlerts(sym, iv, initialBars)
 		}
 	})
-	if err != nil {
+	if err != nil && !previewed {
 		return
+	}
+	for previewed && (err != nil || len(bars) == 0) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+		bars, err = initialKlines(ctx, feed, sym, iv, firstPageBars, nil)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && len(bars) > 0 {
+			got := bars
+			a.postStream(sym, nil, func() { a.refreshPreview(f, got, sym, iv) })
+		}
 	}
 	pause := time.Second
 	for {
@@ -823,12 +879,47 @@ func (a *application) feed(ctx context.Context, f *sharedFeed, feed market.Feed,
 		case <-time.After(pause):
 		}
 		pause = min(pause*2, 30*time.Second)
-		if got, err := feed.Klines(ctx, sym, iv, 0, 1000); err == nil && len(got) > 0 {
+		got, err := initialKlines(ctx, feed, sym, iv, fullPageBars, nil)
+		if err == nil && len(got) > 0 {
 			a.postStream(sym, nil, func() {
 				a.receiveBars(f, got, true)
 			})
 		}
 	}
+}
+
+func (a *application) refreshPreview(f *sharedFeed, bars []market.Bar, sym, iv string) {
+	if len(bars) == 0 {
+		return
+	}
+	a.receiveBars(f, bars, true)
+	f.preview = false
+	a.each(f, func() {
+		a.err = ""
+		a.historyChanged()
+		if a.cell == a.activeCell() {
+			at := a.autoState()
+			live, _ := a.displayBarsOf(a.live())
+			closed, _, _ := a.closedBarTimesOf(live)
+			at.SignalT = max(at.SignalT, closed)
+		}
+	})
+	for _, run := range a.allAutoRuns() {
+		if !run.On {
+			continue
+		}
+		cl := a.autoRunCell(run)
+		if cl == nil || cl.share != f {
+			continue
+		}
+		a.expireAutoQueue(run, lang.T("策略数据已重新同步，等待中的信号未下单"))
+		closed, _, ok := a.runBarTimes(run)
+		run.resync = !ok
+		if ok {
+			run.LastBarT = max(run.LastBarT, closed)
+		}
+	}
+	a.seedIndicatorAlerts(sym, iv, bars)
 }
 
 // receiveBars merges each feed-owned page once. A cell that loaded an older
@@ -845,6 +936,10 @@ func (a *application) receiveBars(f *sharedFeed, got []market.Bar, refetch bool)
 			}
 		}
 	}
+	pageSize := fullPageBars
+	if f.preview {
+		pageSize = firstPageBars
+	}
 	f.revision++
 	for _, c := range f.cells {
 		a.on(c, func() {
@@ -860,7 +955,7 @@ func (a *application) receiveBars(f *sharedFeed, got []market.Bar, refetch bool)
 				switch {
 				case p.reset:
 					c.replay, c.glide = replayState{}, glide{}
-					c.bars, c.atStart, c.view.offset = p.bars, len(got) < 1000, a.home()
+					c.bars, c.atStart, c.view.offset = p.bars, len(got) < pageSize, a.home()
 				case c.replay.active:
 					c.replay.full = p.bars
 				default:
@@ -943,12 +1038,17 @@ func (a *application) loadOlder() {
 	a.older = true
 	c, ctx, gen, sym, iv, end, feed := a.cell, a.ctx, a.gen, a.symbol, a.interval, a.bars[0].T-1, a.barFeed(a.symbol)
 	a.spawn(func() {
-		got, err := feed.Klines(ctx, sym, iv, end, 1000)
+		got, err := feed.Klines(ctx, sym, iv, end, fullPageBars)
 		a.postStream(sym, c, func() {
 			if gen != c.gen {
 				return
 			}
 			a.on(c, func() {
+				if len(a.bars) == 0 || a.bars[0].T != end+1 {
+					a.older = false
+					a.historyChanged()
+					return
+				}
 				a.olderCame(got, err)
 
 			})
@@ -1556,7 +1656,15 @@ func secondsKey(key string) bool {
 // barFeed is where sym's bars come from, asking for minutes in place of
 // 分时: its own bar size, and the feed as it is, for every other.
 func (a *application) barFeed(sym string) market.Feed {
-	return intradayFeedOf(a.barFeedOf(sym), a.interval)
+	f := a.barFeedOf(sym)
+	if a.icons.dir != "" {
+		a.syncKlinePolicy()
+		a.klines.setLimitMB(a.set.KlineCacheMB)
+		source, kind, profile := a.klineProfile(sym)
+		key := klineCacheKey{Source: source, Market: kind, Symbol: sym, Profile: profile}
+		f = &cachedBarFeed{Feed: f, cache: &a.klines, root: filepath.Join(a.icons.dir, "klines"), identity: key, ticket: a.klines.ticket(key.group())}
+	}
+	return intradayFeedOf(f, a.interval)
 }
 
 // barFeedOf is where sym's bars come from, as the chart shows them: a

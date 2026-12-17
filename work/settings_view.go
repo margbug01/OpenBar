@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -42,6 +43,7 @@ var settingsPages = []struct {
 	{"图表", chartIcon, (*application).chartPage, true},
 	{"坐标", scaleIcon, (*application).scalesPage, true},
 	{"数据源", dataIcon, (*application).dataPage, false},
+	{"缓存管理", dataIcon, (*application).klineCachePage, false},
 	{"本地接口", apiIcon, (*application).apiPage, false},
 	{"同步", syncIcon, (*application).syncPage, false},
 	{"交易", tradeIcon, (*application).tradePage, false},
@@ -52,12 +54,14 @@ var settingsPages = []struct {
 type choice[T comparable] struct{}
 
 func (a *application) openSettings() {
+	a.refreshKlineCache()
 	defer a.publishUI()
 	a.before, a.editing, a.dialog = a.set.Chart, true, true
 	a.oandaBefore = a.set.Oanda
 	a.beforeTq = [2]string{a.set.TqUser, a.set.TqPass}
 	a.beforeAPI, a.beforeAPIPort = a.set.LocalAPI, a.set.LocalAPIPort
 	a.apiPortInput = strconv.Itoa(localAPIPort(a.set.LocalAPIPort))
+	a.klineCacheInput = strconv.Itoa(normalizedKlineCacheMB(a.set.KlineCacheMB))
 	c := a.set.OrderConfirm
 	a.confirmAll, a.confirmBuy, a.confirmSell = !c.SkipAll, !c.SkipBuy, !c.SkipSell
 	a.confirmClose, a.confirmStop, a.confirmCancel = !c.SkipClose, !c.SkipStop, !c.SkipCancel
@@ -82,6 +86,12 @@ func (a *application) closeSettings(keep bool) {
 	defer a.publishUI()
 	a.editing, a.dialog = false, false
 	if keep {
+		if limit, ok := validateKlineCacheInput(a.klineCacheInput); ok {
+			a.set.KlineCacheMB = limit
+			a.klines.setLimitMB(a.set.KlineCacheMB)
+		} else {
+			a.notify(lang.T("缓存上限无效，已保留原值"), "")
+		}
 		if port, ok := validatePortInput(a.apiPortInput); ok {
 			if port == defaultLocalAPIPort && a.beforeAPIPort == 0 {
 				a.set.LocalAPIPort = 0
@@ -546,6 +556,15 @@ func dayStarts(st *style) []option {
 		utc = lang.F("UTC 0 点（图表时间 %s，币安日线开盘）", at.Format("15:04"))
 	}
 	return []option{{"", "图表时区 0 点"}, {"utc", utc}}
+}
+
+func validateKlineCacheInput(input string) (int, bool) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return defaultKlineCacheMB, true
+	}
+	limit, err := strconv.Atoi(input)
+	return limit, err == nil && limit >= 1 && limit <= maxKlineCacheMB
 }
 
 // dataPage is the 快期 account China's futures come with, from
