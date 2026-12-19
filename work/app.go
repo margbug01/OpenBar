@@ -659,7 +659,7 @@ func (a *application) open(sym, iv string) {
 		// Preserve the replay session across timeframe changes on the same symbol.
 		at := a.replay.pendingAt
 		if at <= 0 {
-			at = a.replayAt()
+			at = a.replayEndAt()
 		}
 		a.replay = replayState{
 			active:    true,

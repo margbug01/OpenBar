@@ -149,7 +149,7 @@ func (a *application) restoreReplay() {
 		a.exitReplay()
 		return
 	}
-	idx := sort.Search(len(r.full), func(i int) bool { return r.full[i].T > at }) - 1
+	idx := sort.Search(len(r.full), func(i int) bool { return r.full[i].T >= at }) - 1
 	r.cut = min(max(idx, 0), len(r.full)-1)
 	a.bars = slices.Clone(r.full[:r.cut+1])
 	r.sim.mark(a.bars[len(a.bars)-1].C)
@@ -173,6 +173,32 @@ func (a *application) replayAt() int64 {
 		return r.sub[r.subCut].T
 	}
 	return r.full[r.cut].T
+}
+
+// replayEndAt is the exclusive end time of the current replay bar (the next
+// bar's open), so switching to a smaller timeframe includes all candles that
+// make up the completed bar.
+func (a *application) replayEndAt() int64 {
+	r := &a.replay
+	switch {
+	case !r.active || r.cut >= len(r.full):
+		return 0
+	case r.subbed():
+		if r.subCut+1 < len(r.sub) {
+			return r.sub[r.subCut+1].T
+		}
+		if r.subCut > 0 {
+			return r.sub[r.subCut].T + (r.sub[r.subCut].T - r.sub[r.subCut-1].T)
+		}
+		return r.sub[r.subCut].T + 1
+	}
+	if r.cut+1 < len(r.full) {
+		return r.full[r.cut+1].T
+	}
+	if r.cut > 0 {
+		return r.full[r.cut].T + (r.full[r.cut].T - r.full[r.cut-1].T)
+	}
+	return r.full[r.cut].T + 1
 }
 
 // firstCut is the furthest back the replay may step: to the bar holding the
