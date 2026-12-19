@@ -15,49 +15,116 @@ type LogEntry struct {
 // maxLogs are the newest log entries a run keeps.
 const maxLogs = 500
 
-// formatText is format with {0}, {1}… put in for args, as str.format.
 func formatText(m *Machine, format string, args []cx) string {
-	var b strings.Builder
-	for {
-		open := strings.IndexByte(format, '{')
-		end := strings.IndexByte(format[open+1:], '}')
-		if open < 0 || end < 0 {
-			b.WriteString(format)
-			return b.String()
-		}
-		end += open + 1
-		b.WriteString(format[:open])
-		b.WriteString(placeholderText(m, format[open:end+1], args))
-		format = format[end+1:]
-	}
+	return formatMessage(m, format, args, messageStyles[""])
 }
 
-// placeholderText is what {index}, {index,number} or {index,number,style}
-// stands for, as it is where the index is no argument's. The other types
-// (date, time, choice) write the value as {index} does.
-func placeholderText(m *Machine, ph string, args []cx) string {
-	parts := strings.SplitN(ph[1:len(ph)-1], ",", 3)
-	j, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if err != nil || j < 0 || j >= len(args) {
-		return ph
+func formatMessage(m *Machine, format string, args []cx, defaultNumber string) string {
+	type value struct {
+		text   string
+		number float64
 	}
-	switch v := args[j]; v.k {
-	case kStr:
-		return v.s(m)
-	case kFloat:
-		if len(parts) == 1 || strings.TrimSpace(parts[1]) != "number" {
-			return numText(v.f(m))
+	values := make([]value, len(args))
+	for j, v := range args {
+		switch v.k {
+		case kStr:
+			values[j].text = v.s(m)
+		case kFloat:
+			values[j].number = v.f(m)
 		}
-		style := ""
-		if len(parts) == 3 {
-			style = strings.TrimSpace(parts[2])
-		}
-		if named, ok := messageStyles[style]; ok {
-			style = named
-		}
-		return patternText(v.f(m), style)
 	}
-	return ""
+	fail := func(reason string) {
+		panic(&RunError{Bar: m.i, Msg: "str.format: " + reason})
+	}
+	var out strings.Builder
+	quoted := false
+	for i := 0; i < len(format); {
+		switch ch := format[i]; {
+		case ch == '\'':
+			if i+1 < len(format) && format[i+1] == '\'' {
+				out.WriteByte('\'')
+				i += 2
+			} else {
+				quoted = !quoted
+				i++
+			}
+		case quoted:
+			out.WriteByte(ch)
+			i++
+		case ch == '}':
+			fail("unbalanced closing brace")
+		case ch == '{':
+			end, innerQuote := i+1, false
+			for ; end < len(format); end++ {
+				if format[end] == '\'' {
+					if end+1 < len(format) && format[end+1] == '\'' {
+						end++
+					} else {
+						innerQuote = !innerQuote
+					}
+				} else if !innerQuote && format[end] == '}' {
+					break
+				}
+			}
+			if end == len(format) {
+				fail("unbalanced opening brace")
+			}
+			parts := strings.SplitN(format[i+1:end], ",", 3)
+			index := strings.TrimSpace(parts[0])
+			if index == "" || strings.IndexFunc(index, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+				if index != "" && index[0] != '-' {
+					out.WriteString(format[i : end+1])
+					i = end + 1
+					continue
+				}
+				fail("invalid argument index")
+			}
+			j, err := strconv.Atoi(index)
+			if err != nil {
+				fail("argument index is too large")
+			}
+			numberFormat := len(parts) > 1 && strings.TrimSpace(parts[1]) == "number"
+			pattern := defaultNumber
+			if len(parts) > 1 {
+				pattern = ""
+			}
+			if numberFormat {
+				pattern = messageStyles[""]
+			}
+			if numberFormat && len(parts) == 3 {
+				pattern = strings.TrimSpace(parts[2])
+			}
+			if j >= len(args) || !given(args[j]) {
+				out.WriteString(format[i : end+1])
+			} else if args[j].k == kFloat {
+				if pattern == "" && !numberFormat {
+					out.WriteString(numText(values[j].number))
+					i = end + 1
+					continue
+				}
+				if pattern == "" {
+					fail("empty number pattern")
+				}
+				if named, ok := messageStyles[pattern]; ok {
+					pattern = named
+				}
+				text, err := decimalText(values[j].number, pattern)
+				if err != nil {
+					fail(err.Error())
+				}
+				out.WriteString(text)
+			} else if numberFormat {
+				fail("number format requires a numeric argument")
+			} else {
+				out.WriteString(values[j].text)
+			}
+			i = end + 1
+		default:
+			out.WriteByte(ch)
+			i++
+		}
+	}
+	return out.String()
 }
 
 func init() {
@@ -77,7 +144,11 @@ func init() {
 			}
 			format, args := a[0].s, a[1:]
 			return cx{k: kVoid, f: func(m *Machine) float64 {
-				m.Logs = append(m.Logs, LogEntry{Bar: m.i, Level: level, Msg: formatText(m, format(m), args)})
+				text := format(m)
+				if len(args) > 0 && given(args[0]) {
+					text = formatMessage(m, text, args, "")
+				}
+				m.Logs = append(m.Logs, LogEntry{Bar: m.i, Level: level, Msg: text})
 				if len(m.Logs) > maxLogs {
 					m.Logs = m.Logs[len(m.Logs)-maxLogs:]
 				}

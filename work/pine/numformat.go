@@ -1,6 +1,7 @@
 package pine
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -17,34 +18,85 @@ var messageStyles = map[string]string{"": "#,##0.###", "integer": "#,##0", "perc
 
 // patternText is v written by pattern.
 func patternText(v float64, pattern string) string {
-	if math.IsNaN(v) {
-		return "NaN"
+	positive, _, _ := strings.Cut(pattern, ";")
+	text, err := decimalText(v, positive)
+	if err != nil {
+		return positive
 	}
-	pattern, _, _ = strings.Cut(pattern, ";") // a pattern of its own for negatives is not kept
-	start := strings.IndexAny(pattern, "#0,.")
-	if start < 0 {
-		return pattern
+	return text
+}
+
+func decimalText(v float64, pattern string) (string, error) {
+	invalid := func() (string, error) {
+		return "", fmt.Errorf("unsupported number pattern %q", pattern)
 	}
-	end := start
-	for end < len(pattern) && strings.IndexByte("#0,.", pattern[end]) >= 0 {
-		end++
+	var prefix, body, suffix strings.Builder
+	quoted, started, ended := false, false, false
+	multiplier := 1.0
+	for i := 0; i < len(pattern); i++ {
+		ch := pattern[i]
+		if ch == '\'' {
+			if i+1 < len(pattern) && pattern[i+1] == '\'' {
+				i++
+			} else {
+				quoted = !quoted
+				continue
+			}
+		} else if !quoted {
+			switch {
+			case strings.ContainsRune("#0.,", rune(ch)):
+				if ended {
+					return invalid()
+				}
+				started = true
+				body.WriteByte(ch)
+				continue
+			case ch == '%' || strings.HasPrefix(pattern[i:], "‰"):
+				if multiplier != 1 {
+					return invalid()
+				}
+				multiplier = 100
+				if ch != '%' {
+					multiplier = 1000
+				}
+			case ch == ';':
+				return invalid()
+			}
+		}
+		if started {
+			ended = true
+			suffix.WriteByte(ch)
+		} else {
+			prefix.WriteByte(ch)
+		}
 	}
-	prefix, body, suffix := pattern[:start], pattern[start:end], pattern[end:]
-	switch {
-	case strings.ContainsRune(prefix+suffix, '%'):
-		v *= 100
-	case strings.ContainsRune(prefix+suffix, '‰'):
-		v *= 1000
+	if quoted || !started {
+		return invalid()
 	}
-	whole, frac, _ := strings.Cut(body, ".")
-	minFrac := strings.Count(frac, "0")
-	maxFrac := minFrac + strings.Count(frac, "#")
-	minInt := strings.Count(whole, "0")
+	whole, fraction, decimal := strings.Cut(body.String(), ".")
+	if strings.ContainsAny(fraction, ".,") || strings.HasSuffix(whole, ",") || strings.Contains(whole, ",,") {
+		return invalid()
+	}
 	group := 0
 	if i := strings.LastIndexByte(whole, ','); i >= 0 {
 		group = len(whole) - i - 1
 	}
-
+	whole = strings.ReplaceAll(whole, ",", "")
+	if whole == "" && fraction == "" {
+		return invalid()
+	}
+	minInt, minFrac := strings.Count(whole, "0"), strings.Count(fraction, "0")
+	if strings.Contains(strings.TrimLeft(whole, "#"), "#") || strings.Contains(strings.TrimLeft(fraction, "0"), "0") || len(fraction) > 100 || minInt > 100 {
+		return invalid()
+	}
+	if math.IsNaN(v) {
+		return "NaN", nil
+	}
+	v *= multiplier
+	if math.IsInf(v, 0) {
+		return invalid()
+	}
+	maxFrac := len(fraction)
 	digits := strconv.FormatFloat(math.Abs(v), 'f', maxFrac, 64)
 	intPart, fracPart, _ := strings.Cut(digits, ".")
 	for len(fracPart) > minFrac && strings.HasSuffix(fracPart, "0") {
@@ -63,14 +115,14 @@ func patternText(v float64, pattern string) string {
 		}
 		intPart = b.String()
 	}
-	text := intPart
-	if fracPart != "" {
+	text := prefix.String() + intPart
+	if fracPart != "" || decimal && fraction == "" {
 		text += "." + fracPart
 	}
 	if v < 0 && strings.Trim(intPart+fracPart, "0,") != "" { // rounded to nothing: no minus
 		text = "-" + text
 	}
-	return strings.ReplaceAll(prefix, "'", "") + text + strings.ReplaceAll(suffix, "'", "")
+	return text + suffix.String(), nil
 }
 
 // formatNumber is str.tostring's v in format: a pattern, or one of the
