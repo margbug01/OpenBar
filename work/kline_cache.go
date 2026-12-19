@@ -308,6 +308,49 @@ func (f *cachedBarFeed) Klines(ctx context.Context, symbol, interval string, end
 	return f.klines(ctx, symbol, interval, end, limit, true)
 }
 
+// CachedHistoryBefore returns cached bars before before only when the cache
+// records coverage across that timestamp. It never changes cache contents.
+func (f *cachedBarFeed) CachedHistoryBefore(ctx context.Context, symbol, interval string, before int64) []market.Bar {
+	if f.root == "" || before <= 0 || ctx.Err() != nil {
+		return nil
+	}
+	key := f.identity
+	key.Symbol, key.Interval = symbol, interval
+	file := key.path(f.root)
+	lock := f.cache.lock(file)
+	lock.Lock()
+	defer lock.Unlock()
+	c := f.cache
+	c.disk.Lock()
+	defer c.disk.Unlock()
+	id := key.group()
+	deadline := c.policy.entries[id].Deadline
+	if deadline.IsZero() {
+		deadline = c.policy.removed[symbol]
+	}
+	if !c.ticketValidLocked(id, f.ticket) || c.policy.err != nil || !c.policy.members[symbol] && !deadline.IsZero() && !c.nowLocked().Before(deadline) {
+		return nil
+	}
+	if safeKlinePath(f.root, file) != nil || ctx.Err() != nil {
+		return nil
+	}
+	snapshot, ok := c.readLocked(file, key, false)
+	if !ok || len(snapshot.Coverage) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	coverage := slices.Clone(snapshot.Coverage)
+	coverage = mergeKlineCoverage(coverage[:len(coverage)-1], coverage[len(coverage)-1])
+	for _, span := range coverage {
+		if span.From > before || span.To < before {
+			continue
+		}
+		start := sort.Search(len(snapshot.Bars), func(i int) bool { return snapshot.Bars[i].T >= span.From })
+		stop := sort.Search(len(snapshot.Bars), func(i int) bool { return snapshot.Bars[i].T >= before })
+		return slices.Clone(snapshot.Bars[start:stop])
+	}
+	return nil
+}
+
 func (f *cachedBarFeed) InitialKlines(ctx context.Context, symbol, interval string, limit int, preview func([]market.Bar)) ([]market.Bar, error) {
 	if preview != nil && limit > 0 && f.root != "" && ctx.Err() == nil {
 		key := f.identity
