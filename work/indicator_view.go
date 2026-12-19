@@ -295,7 +295,7 @@ func (a *application) legendRow(t *ui.Theme, k palette, ind *indicator, kind *in
 		param = ""
 	}
 	// MinWidth keeps a row without its name and values under the pointer, for its buttons.
-	row := ui.Row().Key(fmt.Sprintf("ind-%d", id)).Style(mygostyle.Height(22), mygostyle.MinWidth(30), mygostyle.Padding(0, 4), mygostyle.Gap(2), mygostyle.Align(mygostyle.Center), mygostyle.Radius(4)).
+	row := ui.Row().Key(fmt.Sprintf("ind-%d", id)).Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Height(22), mygostyle.MinWidth(30), mygostyle.Padding(0, 4), mygostyle.Gap(2), mygostyle.Align(mygostyle.Center), mygostyle.Radius(4)).
 		Label(strings.TrimSpace(kind.short + " " + param))
 	if drag {
 		row.Drag(paneDrag{id}).Style(mygostyle.Cursor(mygostyle.CursorGrab)).Tooltip(lang.T("拖动可上下调整副图顺序"))
