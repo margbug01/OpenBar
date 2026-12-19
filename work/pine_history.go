@@ -49,7 +49,7 @@ func (a *application) recoverPineHistory() {
 			a.on(c, func() {
 				a.older = false
 				a.pineHistoryPages++
-				if ctx.Err() != nil || a.replay.active || len(a.bars) == 0 || a.bars[0].T != before {
+				if ctx.Err() != nil || a.replay.active || a.set.Chart.Type == "renko" || len(a.bars) == 0 || a.bars[0].T != before {
 					return
 				}
 				if err != nil || len(got) < fullPageBars {

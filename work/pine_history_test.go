@@ -302,7 +302,7 @@ plot(close)`
 }
 
 func TestPineHistoryIgnoresStalePage(t *testing.T) {
-	for _, mode := range []string{"generation", "oldest", "replay", "cancel", "empty"} {
+	for _, mode := range []string{"generation", "oldest", "replay", "renko", "cancel", "empty"} {
 		t.Run(mode, func(t *testing.T) {
 			a, ind := pineHistoryApp(t, pineHistoryScript)
 			rt := &pineHistoryTransport{page: pineHistoryPageTransport{bars: pineHistoryBars()[:3000]}}
@@ -326,6 +326,8 @@ func TestPineHistoryIgnoresStalePage(t *testing.T) {
 				a.replay.active, a.replay.full = true, a.bars
 			case "cancel":
 				cancel()
+			case "renko":
+				a.set.Chart.Type = "renko"
 			case "empty":
 				a.bars = nil
 			}
