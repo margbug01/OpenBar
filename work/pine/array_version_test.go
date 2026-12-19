@@ -1,0 +1,53 @@
+package pine
+
+import (
+	"candle/lang"
+	"fmt"
+	"testing"
+)
+
+func TestArrayNegativeIndicesByVersion(t *testing.T) {
+	for _, version := range []int{5, 6} {
+		for _, tc := range []struct {
+			name, body string
+			want       float64
+		}{
+			{"get", "plot(a.get(-1))", 20},
+			{"set", "a.set(-1, 30)\nplot(a.get(1))", 30},
+			{"insert", "a.insert(-1, 30)\nplot(a.get(1))", 30},
+			{"remove", "plot(a.remove(-1))", 20},
+		} {
+			t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
+				s, err := Compile(fmt.Sprintf("//@version=%d\nindicator(\"Array boundary\")\na = array.from(10, 20)\n%s", version, tc.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := s.Run(nil, closes(1), nil, 0, Env{})
+				if version == 5 {
+					e, ok := m.Err.(*RunError)
+					if !ok || e.Msg != lang.F("数组下标 %v 超出范围（数组有 %d 个元素）", -1.0, 2) {
+						t.Fatalf("v5 negative index error = %#v", m.Err)
+					}
+					return
+				}
+				if m.Err != nil {
+					t.Fatal(m.Err)
+				}
+				checkPlot(t, m, 0, tc.want)
+			})
+		}
+	}
+}
+
+func TestArrayLastAndPopInVersion5(t *testing.T) {
+	_, m := run(t, `//@version=5
+indicator("Array tail")
+a = array.from(10, 20)
+plot(a.last())
+plot(a.pop())
+plot(a.last())
+`, closes(1))
+	checkPlot(t, m, 0, 20)
+	checkPlot(t, m, 1, 20)
+	checkPlot(t, m, 2, 10)
+}
