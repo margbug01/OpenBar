@@ -649,12 +649,29 @@ func (a *application) open(sym, iv string) {
 	}
 	a.park()
 	a.ctx, a.stop = context.WithCancel(context.Background())
-	if sym != a.symbol { // undo stays with the market it was done on
+	sameSym, diffIV := sym == a.symbol, iv != a.interval
+	if !sameSym { // undo stays with the market it was done on
 		a.undo, a.redo, a.lastEdit = nil, nil, ""
 	}
 	a.symbol, a.interval = sym, iv
 	a.bars, a.loading, a.older, a.atStart, a.err, a.stream, a.drag = nil, true, false, false, "", connecting, dragNone
-	a.replay, a.ruler, a.glide = replayState{}, ruler{}, glide{} // a replay is of the bars it cut
+	if sameSym && diffIV && a.replay.active {
+		// Preserve the replay session across timeframe changes on the same symbol.
+		at := a.replay.pendingAt
+		if at <= 0 {
+			at = a.replayAt()
+		}
+		a.replay = replayState{
+			active:    true,
+			sim:       a.replay.sim,
+			step:      a.replay.step,
+			stepGen:   a.replay.stepGen + 1,
+			pendingAt: at,
+		}
+	} else {
+		a.replay = replayState{} // a replay is of the symbol it cut
+	}
+	a.ruler, a.glide = ruler{}, glide{}
 	// Held, the axis is fixed with no range yet: the first frame with bars gives it.
 	a.scale = prices{manual: a.set.Chart.HoldScale}
 	clear(a.paneViews)
@@ -770,6 +787,10 @@ func (a *application) feed(ctx context.Context, f *sharedFeed, feed market.Feed,
 				return
 			}
 			a.feedPage, a.bars, a.atStart = page, page.bars, len(bars) < firstPageBars
+			if a.replay.active && a.replay.pendingAt > 0 {
+				a.replay.full = page.bars
+				a.restoreReplay()
+			}
 			a.historyChanged()
 			if a.cell == a.activeCell() {
 				a.strategySignalHook()
@@ -864,6 +885,9 @@ func (a *application) receiveBars(f *sharedFeed, got []market.Bar, refetch bool)
 					c.bars, c.atStart, c.view.offset = p.bars, len(got) < 1000, a.home()
 				case c.replay.active:
 					c.replay.full = p.bars
+					if c.replay.pendingAt > 0 {
+						a.restoreReplay()
+					}
 				default:
 					c.bars = p.bars
 					a.scrollAfterMerge(p.added, bricks[c])
@@ -882,6 +906,9 @@ func (a *application) receiveBars(f *sharedFeed, got []market.Bar, refetch bool)
 func (a *application) addBars(got []market.Bar) {
 	if a.replay.active {
 		a.replay.full, _ = merge(a.replay.full, got)
+		if a.replay.pendingAt > 0 {
+			a.restoreReplay()
+		}
 		return
 	}
 	renkoScrolled := a.view.offset < 0 && a.set.Chart.Type == "renko"

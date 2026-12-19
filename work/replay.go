@@ -48,12 +48,13 @@ type replayState struct {
 	// bars from the cut's on, once they came, subCut the newest shown.
 	// stepping while they are asked for; stepGen tells the answer for the
 	// asking now from an older one.
-	step     string
-	sub      []market.Bar
-	subCut   int
-	stepping bool
-	stepGen  int
-	stepMenu bool
+	step      string
+	sub       []market.Bar
+	subCut    int
+	stepping  bool
+	stepGen   int
+	stepMenu  bool
+	pendingAt int64 // replay timestamp to restore after a timeframe change
 }
 
 // replayRate is the replay's bars a second, as last picked.
@@ -131,6 +132,32 @@ func (a *application) cutAt(i int) {
 	}
 	a.creating = nil
 	if r.step != "" { // the smaller bars from the new cut on
+		a.loadSubSteps()
+	}
+}
+
+// restoreReplay cuts the newly loaded timeframe bars at r.pendingAt after a
+// timeframe change so the replay stays at the same point in time.
+func (a *application) restoreReplay() {
+	r := &a.replay
+	if !r.active || r.pendingAt <= 0 || len(r.full) == 0 {
+		return
+	}
+	at := r.pendingAt
+	r.pendingAt = 0
+	if len(r.full) < 2 {
+		a.exitReplay()
+		return
+	}
+	idx := sort.Search(len(r.full), func(i int) bool { return r.full[i].T > at }) - 1
+	r.cut = min(max(idx, 0), len(r.full)-1)
+	a.bars = slices.Clone(r.full[:r.cut+1])
+	r.sim.mark(a.bars[len(a.bars)-1].C)
+	a.view.offset, a.scale = a.home(), prices{}
+	for _, pv := range a.paneViews {
+		pv.scale = prices{}
+	}
+	if r.step != "" {
 		a.loadSubSteps()
 	}
 }
