@@ -850,6 +850,7 @@ if barstate.islast
 	tt.Advance(time.Second)
 	tt.Frame()
 	click(t, tt, "状态行中的输入")
+	click(t, tt, "始终隐藏")
 	if !ind.NoStatusInputs || tt.HasText("Shape Style Test 14") {
 		t.Fatalf("状态行中的输入 left NoStatusInputs %v, legend row still shows 14", ind.NoStatusInputs)
 	}
