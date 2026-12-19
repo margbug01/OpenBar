@@ -45,6 +45,15 @@ func (f intradayFeed) Klines(ctx context.Context, sym, iv string, end int64, lim
 	return f.Feed.Klines(ctx, sym, intradayOf(iv), end, limit)
 }
 
+func (f intradayFeed) CachedHistoryBefore(ctx context.Context, sym, iv string, before int64) []market.Bar {
+	if cached, ok := f.Feed.(interface {
+		CachedHistoryBefore(context.Context, string, string, int64) []market.Bar
+	}); ok {
+		return cached.CachedHistoryBefore(ctx, sym, intradayOf(iv), before)
+	}
+	return nil
+}
+
 func (f intradayFeed) Stream(ctx context.Context, sym, iv string, fn func(market.Bar, bool, int64)) error {
 	return f.Feed.Stream(ctx, sym, intradayOf(iv), fn)
 }
