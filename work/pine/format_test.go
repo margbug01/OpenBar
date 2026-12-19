@@ -17,6 +17,11 @@ func TestFormatLabels(t *testing.T) {
 		{"default", "{0} {0,number}", "12345.6789", "12,345.679 12,345.679"},
 		{"non-number formats", "{0,date,yyyy} {0,time,HH:mm} {0,choice,0#zero|1#one}", "1234.5", "1234.5 1234.5 1234.5"},
 		{"non-number string", "{0,date,yyyy}", "\"date text\"", "date text"},
+		{"nested choice fallback", "{0,choice,0#zero|1#{1}}", "1, \"one\"", "1}"},
+		{"date quote fallback", "{0,date,yyyy 'o'clock'}", "1234.5", "1234.5"},
+		{"literal opening brace", "{0", "1", "{0"},
+		{"literal closing brace", "0}", "1", "0}"},
+		{"negative placeholder", "{-1}", "1", "{-1}"},
 		{"currency", "{0,number,currency} {1,number,currency}", "1340000, -1234.56", "$1,340,000.00 -$1,234.56"},
 		{"percent", "{0,number,percent} {1,number,#,###.###%}", "0.1, 12.34567", "10% 1,234.567%"},
 		{"digits", "{0,number,00000.00##} {1,number,#.##} {2,number,#.000}", "12.3, 0.5, 1", "00012.30 0.5 1.000"},
@@ -52,9 +57,6 @@ func TestFormatLabels(t *testing.T) {
 
 func TestFormatErrors(t *testing.T) {
 	for _, tt := range []struct{ format, args string }{
-		{"{0", "1"},
-		{"0}", "1"},
-		{"{-1}", "1"},
 		{"{0,number,0.0E0}", "1"},
 		{"{0,number,0;(-0)}", "1"},
 		{"{0,number,#.##.##}", "1"},

@@ -52,36 +52,40 @@ func formatMessage(m *Machine, format string, args []cx, defaultNumber string) s
 			out.WriteByte(ch)
 			i++
 		case ch == '}':
-			fail("unbalanced closing brace")
+			out.WriteByte(ch)
+			i++
 		case ch == '{':
-			end, innerQuote := i+1, false
-			for ; end < len(format); end++ {
-				if format[end] == '\'' {
-					if end+1 < len(format) && format[end+1] == '\'' {
-						end++
-					} else {
-						innerQuote = !innerQuote
-					}
-				} else if !innerQuote && format[end] == '}' {
-					break
-				}
+			end := strings.IndexByte(format[i+1:], '}')
+			if end < 0 {
+				out.WriteString(format[i:])
+				return out.String()
 			}
-			if end == len(format) {
-				fail("unbalanced opening brace")
-			}
+			end += i + 1
 			parts := strings.SplitN(format[i+1:end], ",", 3)
-			index := strings.TrimSpace(parts[0])
-			if index == "" || strings.IndexFunc(index, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-				if index != "" && index[0] != '-' {
-					out.WriteString(format[i : end+1])
-					i = end + 1
-					continue
+			if len(parts) == 1 || strings.TrimSpace(parts[1]) == "number" {
+				innerQuote := false
+				for end = i + 1; end < len(format); end++ {
+					if format[end] == '\'' {
+						if end+1 < len(format) && format[end+1] == '\'' {
+							end++
+						} else {
+							innerQuote = !innerQuote
+						}
+					} else if !innerQuote && format[end] == '}' {
+						break
+					}
 				}
-				fail("invalid argument index")
+				if end == len(format) {
+					out.WriteString(format[i:])
+					return out.String()
+				}
+				parts = strings.SplitN(format[i+1:end], ",", 3)
 			}
-			j, err := strconv.Atoi(index)
-			if err != nil {
-				fail("argument index is too large")
+			j, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+			if err != nil || j < 0 {
+				out.WriteString(format[i : end+1])
+				i = end + 1
+				continue
 			}
 			numberFormat := len(parts) > 1 && strings.TrimSpace(parts[1]) == "number"
 			pattern := defaultNumber
