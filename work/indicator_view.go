@@ -393,7 +393,7 @@ func (a *application) legendRow(t *ui.Theme, k palette, ind *indicator, kind *in
 				a.on(owner, func() { a.deleteIndicator(id) })
 			})
 		})
-		if ind.Hidden || kind.broken != "" || ind.NoStatusValues {
+		if !a.set.Chart.IndLegendValues || ind.Hidden || kind.broken != "" || ind.NoStatusValues {
 			return
 		}
 		read := func(i int) []ui.Span {

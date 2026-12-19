@@ -74,6 +74,22 @@ func TestLegendInputVisibilityModePersists(t *testing.T) {
 	}
 }
 
+func TestGlobalLegendValuesDoNotHidePriceScaleLabels(t *testing.T) {
+	a := withIndicators("ma")
+	a.set.Chart.IndLegendValues = false
+	tt := newTester(a, true)
+	ind := &a.indicators[0]
+	kind := kindOfMust(t, ind.Kind)
+	s := a.seriesFor(ind)
+	value := a.valueText(kind, s.at(0, len(a.bars)-1))
+	if tt.HasText(value) {
+		t.Fatal("global status line setting left the indicator value visible")
+	}
+	if len(a.newestTags(ind, kind, s, true)) == 0 {
+		t.Fatal("global status line setting hid the price scale label")
+	}
+}
+
 // chartTop and chartBottom are where the chart starts and ends in a test
 // window, as the last frame laid it out: under the title bar, over the
 // bottom bar.
