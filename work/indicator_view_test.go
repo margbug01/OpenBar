@@ -27,6 +27,53 @@ func withIndicators(keys ...string) *application {
 	return a
 }
 
+func TestLegendInputVisibilityOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode                 string
+		global, legacyHidden, want bool
+	}{
+		{name: "global on", global: true, want: true},
+		{name: "global off", global: false},
+		{name: "force show", mode: "show", legacyHidden: true, want: true},
+		{name: "force hide", mode: "hide", global: true, want: false},
+		{name: "legacy hide", global: true, legacyHidden: true, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withIndicators("ma")
+			a.set.Chart.IndInputs = tc.global
+			a.indicators[0].LegendInputs = tc.mode
+			a.indicators[0].NoStatusInputs = tc.legacyHidden
+			tt := newTester(a, true)
+			if got := tt.HasText("MA 5"); got != tc.want {
+				t.Fatalf("input visible = %v, want %v; texts=%v", got, tc.want, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestLegendInputVisibilityModePersists(t *testing.T) {
+	a := withIndicators("ma")
+	a.set.Chart.IndInputs = false
+	a.file = filepath.Join(t.TempDir(), "settings.json")
+	tt := newTester(a, true)
+	if tt.HasText("MA 5") {
+		t.Fatal("chart setting should hide inputs before the override")
+	}
+	hoverRow(t, tt, "MA")
+	click(t, tt, "指标设置")
+	click(t, tt, "样式")
+	click(t, tt, "状态行中的输入")
+	click(t, tt, "始终显示")
+	if !tt.HasText("MA 5") {
+		t.Fatal("show override did not bypass the chart setting")
+	}
+	click(t, tt, "确认")
+	b := testAppFrom(loadSettings(a.file))
+	if tt = newTester(b, true); !tt.HasText("MA 5") {
+		t.Fatal("show override was not saved")
+	}
+}
+
 // chartTop and chartBottom are where the chart starts and ends in a test
 // window, as the last frame laid it out: under the title bar, over the
 // bottom bar.
@@ -1194,6 +1241,7 @@ func TestLegendLongInputsKeepButtons(t *testing.T) {
 	shot(t, tt, "legend-settings")
 	click(t, tt, "指标输入")
 	click(t, tt, "确认")
+	label = "SMC"
 	named := gear().X
 	if a.set.Chart.IndInputs || named >= full-50 {
 		t.Fatalf("without 指标输入 指标设置 is at x %v, %v with them", named, full)

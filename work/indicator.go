@@ -253,8 +253,9 @@ type indicator struct {
 	NoLabels bool `json:",omitempty"`
 	// NoStatusValues and NoStatusInputs hide the values and the inputs in the
 	// legend's status line, as TradingView's switches do.
-	NoStatusValues bool `json:",omitempty"`
-	NoStatusInputs bool `json:",omitempty"`
+	NoStatusValues bool   `json:",omitempty"`
+	NoStatusInputs bool   `json:",omitempty"`
+	LegendInputs   string `json:",omitempty"` // "" follows chart settings; "show" or "hide" overrides them
 	// Precision is the decimals of its values, encoded as the decimals plus
 	// one; zero is the kind's system preset.
 	Precision int     `json:",omitempty"`
