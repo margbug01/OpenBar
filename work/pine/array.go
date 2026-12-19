@@ -103,7 +103,7 @@ func (m *Machine) index(i float64, n int, upto int) int {
 		k += n
 	}
 	if math.IsNaN(i) || k < 0 || k >= upto {
-		m.runErr("数组下标 %v 超出范围（数组有 %d 个元素）", i, n)
+		panic(&RunError{Bar: m.i, Msg: lang.F("数组下标 %v 超出范围（数组有 %d 个元素）", i, n), ArrayIndexOutOfBounds: true})
 	}
 	return k
 }
