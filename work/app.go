@@ -53,9 +53,6 @@ type application struct {
 	bq           market.Biquote    // biquote.io: forex, metals and CFDs, and coins
 	tq           *market.TqSdk     // China's futures, with a 快期 account
 	twelve       market.TwelveData // the pairs and the late markets, with the user's key in use
-	dps          market.PSX        // Pakistan's shares and indices, from the PSX's Data Portal
-	iss          market.MOEX       // Russia's shares and indices, from the Moscow Exchange's ISS
-	tdw          market.Tadawul    // the Saudi Exchange's shares and TASI, from CNBC
 	postModel    func(func())      // dispatch on the main thread without requesting a window frame
 	post         func(func())      // runs fn on the main thread
 	spawn        func(func())      // starts background work; the tests drop it
@@ -92,7 +89,6 @@ type application struct {
 	ivq         ivQuick                  // the box a digit typed opens, to switch the bar size
 	ivNew       ivNew                    // the bar size being made at the foot of the menu of them
 	naming      naming                   // a list's or a section's name being typed
-	openTickers func() ([]byte, error)   // a file of markets to add to the watchlist, nil for none
 	reveal      string                   // the market the watchlist scrolls to, stepped to by the keys
 	// The symbol search over the charts: open, shown last frame, and whether
 	// it is adding a comparison overlay instead of switching the main symbol.
@@ -127,9 +123,6 @@ type application struct {
 	zhAsking       string                         // the query being asked
 	us             stockDir                       // the US stocks and ETFs, from Nasdaq's list
 	nse            stockDir                       // India's NSE shares, from the NSE's list
-	psx            stockDir                       // Pakistan's shares and funds, from the PSX's list
-	moex           stockDir                       // the Moscow Exchange's TQBR shares, from ISS's list
-	saudi          stockDir                       // the Saudi Exchange's stocks, from stockanalysis.com's list
 	// oandaList are the markets the OANDA account has, read with its token;
 	// oandaKinds is the section of the search each is filed under.
 	oandaList    []market.Instrument
@@ -151,6 +144,13 @@ type application struct {
 	bqLoading     bool
 	bqFailed      time.Time // when the list last did not come
 	bqFetch       func(context.Context) ([]byte, error)
+
+	// mt5List are the symbols of the MetaTrader 5 terminal, read through its
+	// bridge: see mt5_feed.go.
+	mt5List    []market.Instrument
+	mt5ByID    map[string]int
+	mt5Loading bool
+	mt5Retry   bool // a load is waiting to try again
 	// The search's instrument lists, cached on disk so it works before they
 	// come. The fetchers are fields so it can be tested without a network.
 	allFetch, perpFetch, othersFetch func(context.Context) ([]market.Ticker, error)
@@ -199,10 +199,10 @@ type application struct {
 	clip    *drawing // what Ctrl+C copied, and on which market
 	clipSym string
 	// The column's text tools under 文字: their menu.
-	textMenu                      bool
-	lineMenu, projMenu            bool
-	brushMenu, fibMenu, shapeMenu bool // and those under 画笔, 斐波那契回撤 and 矩形
-	magnetMenu                    bool // the magnet's: weak, strong, to indicators
+	textMenu           bool
+	lineMenu, projMenu bool
+	brushMenu, fibMenu bool // and those under 画笔 and 斐波那契回撤
+	magnetMenu         bool // the magnet's: weak, strong, to indicators
 	// The object tree: open.
 	treeOpen bool
 
@@ -266,7 +266,6 @@ type application struct {
 	beforeAPIPort    int
 	apiPortInput     string
 	klineCacheInput  string
-	keysBefore       keyBinds
 	settingsRevision int
 
 	// The settings dialog's 下单确认 switches are inverted from the stored
@@ -380,9 +379,6 @@ func newApplication(set settings, file string, bin market.Binance, post func(fun
 		oanda:  market.Oanda{HTTP: bin.HTTP, Token: set.Oanda.Token, Account: set.Oanda.Account, Live: set.Oanda.Live},
 		bq:     market.Biquote{HTTP: bin.HTTP},
 		twelve: market.TwelveData{HTTP: bin.HTTP, Key: set.TwelveData.key()},
-		dps:    market.PSX{HTTP: bin.HTTP},
-		iss:    market.MOEX{HTTP: bin.HTTP},
-		tdw:    market.Tadawul{HTTP: bin.HTTP},
 		tq:     tq, post: post, file: file, set: set,
 		usFound: map[string][]market.Instrument{}, usNames: map[string]string{}, dayOpens: map[string]dayOpen{}, ext: map[string]extState{},
 		zhFound: map[string][]market.Instrument{}, zhNames: map[string]string{},
@@ -390,12 +386,6 @@ func newApplication(set settings, file string, bin market.Binance, post func(fun
 			fetch: func(ctx context.Context) ([]byte, error) { return market.USList(ctx, bin.HTTP) }},
 		nse: stockDir{file: "nse-symbols.csv", parse: market.ParseNSEList,
 			fetch: func(ctx context.Context) ([]byte, error) { return market.NSEList(ctx, bin.HTTP) }},
-		psx: stockDir{file: "psx-symbols.json", parse: market.ParsePSXList,
-			fetch: func(ctx context.Context) ([]byte, error) { return market.PSXList(ctx, bin.HTTP) }},
-		moex: stockDir{file: "moex-symbols.json", parse: market.ParseMOEXList,
-			fetch: func(ctx context.Context) ([]byte, error) { return market.MOEXList(ctx, bin.HTTP) }},
-		saudi: stockDir{file: "tadawul-symbols.json", parse: market.ParseTadawulList,
-			fetch: func(ctx context.Context) ([]byte, error) { return market.TadawulList(ctx, bin.HTTP) }},
 		bqFetch:        func(ctx context.Context) ([]byte, error) { return market.BiquoteList(ctx, bin.HTTP) },
 		spawn:          func(f func()) { go f() },
 		infos:          map[string]market.Symbol{},
@@ -509,6 +499,7 @@ func (a *application) start() {
 	a.loadOanda()
 	a.loadBiquote()
 	a.loadExness()
+	a.loadMT5()
 	a.loadIcons(false)
 	a.spawn(a.syncClock)
 	a.watchUpdates()
@@ -1285,7 +1276,7 @@ func (a *application) foundFor(query string) *foundCache {
 	if !f.done || f.q != q || f.gen != a.searchGen || !slices.Equal(f.watch, watch) {
 		pairs := slices.Concat(a.all, a.perps, a.others)
 		if q == "" {
-			hits := browseHits(pairs, watch, a.oandaList, a.bqList, a.exnessList)
+			hits := browseHits(pairs, watch, a.oandaList, a.bqList, a.exnessList, a.mt5List)
 			*f = foundCache{done: true, gen: a.searchGen, watch: slices.Clone(watch), hits: hits, groups: groupHits(hits, a.oandaKinds, a.bqKinds)}
 			return f
 		}
@@ -1300,7 +1291,7 @@ func (a *application) foundFor(query string) *foundCache {
 			in.Alias = q // found by the ticker as it was written
 			local = slices.Concat(local, []market.Instrument{in})
 		}
-		hits := searchAll(q, pairs, slices.Concat(local, a.oandaList, a.bqList, a.exnessList, a.nse.list, a.psx.list, a.moex.list, a.saudi.list), a.stocksFor(q), a.zhFound[q], math.MaxInt)
+		hits := searchAll(q, pairs, slices.Concat(local, a.oandaList, a.bqList, a.exnessList, a.mt5List, a.nse.list), a.stocksFor(q), a.zhFound[q], math.MaxInt)
 		*f = foundCache{done: true, q: q, gen: a.searchGen, hits: hits, groups: groupHits(hits, a.oandaKinds, a.bqKinds)}
 	}
 	return f
@@ -1352,16 +1343,10 @@ type stockDir struct {
 	failed  time.Time // when the list last did not come
 }
 
-// loadStocks reads the lists of stocks: Nasdaq's, the NSE's, the PSX's, the
-// Moscow Exchange's and the Saudi Exchange's.
+// loadStocks reads the lists of stocks, Nasdaq's and the NSE's.
 func (a *application) loadStocks() {
-	for _, d := range a.stockDirs() {
-		a.loadDir(d)
-	}
-}
-
-func (a *application) stockDirs() []*stockDir {
-	return []*stockDir{&a.us, &a.nse, &a.psx, &a.moex, &a.saudi}
+	a.loadDir(&a.us)
+	a.loadDir(&a.nse)
 }
 
 // loadDir reads d's list from the cache folder or, a week old or missing,
@@ -1731,9 +1716,7 @@ var localMarkets = slices.Concat(market.Futures, market.CnFutures, market.Forex,
 // feedOf is where sym's bars come from: Twelve Data, with the user's key,
 // for the pairs and the markets Yahoo has late; Yahoo for CME futures, US, Korean
 // and Japanese stocks, the VIX, the Nikkei 225 and currency pairs, Eastmoney for A shares and Hong
-// Kong's, Shinnytech's (TqSdk) for China's futures, the PSX's Data Portal
-// for Pakistan's, the Moscow Exchange's ISS for Russia's, CNBC for Saudi
-// Arabia's, its exchange for a coin's.
+// Kong's, Shinnytech's (TqSdk) for China's futures, its exchange for a coin's.
 func (a *application) feedOf(sym string) market.Feed {
 	switch {
 	case a.twelveServes(sym):
@@ -1750,12 +1733,8 @@ func (a *application) feedOf(sym string) market.Feed {
 		return a.bq
 	case market.IsExness(sym):
 		return a.exnessFeed()
-	case market.IsPSX(sym):
-		return a.dps
-	case market.IsMOEX(sym):
-		return a.iss
-	case market.IsTadawul(sym):
-		return a.tdw
+	case market.IsMT5(sym):
+		return a.mt5Feed()
 	}
 	ex, _ := market.ExchangeOf(sym)
 	return ex.Feed(a.bin.HTTP, sym)
@@ -1838,12 +1817,8 @@ func byFeed(names []string) (groups [][]string) {
 			return "biquote"
 		case market.IsExness(n):
 			return "exness"
-		case market.IsPSX(n):
-			return "psx"
-		case market.IsMOEX(n):
-			return "moex"
-		case market.IsTadawul(n):
-			return "tadawul"
+		case market.IsMT5(n):
+			return "mt5"
 		}
 		ex, _ := market.ExchangeOf(n)
 		if market.IsPerp(n) {
@@ -1859,7 +1834,7 @@ func byFeed(names []string) (groups [][]string) {
 	for _, ex := range market.Exchanges {
 		order = append(order, ex.Name, ex.Name+".P")
 	}
-	for _, s := range append(order, "yahoo", "east", "cnfuture", "oanda", "biquote", "exness", "psx", "moex", "tadawul") {
+	for _, s := range append(order, "yahoo", "east", "cnfuture", "oanda", "biquote", "exness", "mt5") {
 		if g := by[s]; len(g) > 0 {
 			groups = append(groups, g)
 		}
@@ -2037,10 +2012,9 @@ func (a *application) syncClock() {
 	a.post(func() { a.clock = off })
 }
 
-// watch keeps sym on the watchlist shown, new at the bottom of its market's
-// section, or in a list of the user's own of its first, as the import adds
-// them, and opens the section it is in and scrolls to it, to show where it
-// went.
+// watch keeps sym on the watchlist shown, new at the top of its market's
+// section, or in a list of the user's own of its first, and opens the
+// section it is in, to show where it went.
 func (a *application) watch(sym string) {
 	sec := sectionOf(sym)
 	d := a.deck()
@@ -2065,12 +2039,11 @@ func (a *application) watch(sym string) {
 	}
 	if d != nil {
 		groups := cloneGroups(d.Groups)
-		groups[0].Symbols = append(groups[0].Symbols, sym)
+		groups[0].Symbols = slices.Insert(groups[0].Symbols, 0, sym)
 		d.Groups = groups
 	} else {
-		a.set.Watch = append(slices.Clone(a.set.Watch), sym)
+		a.set.Watch = slices.Insert(slices.Clone(a.set.Watch), 0, sym)
 	}
-	a.reveal = sym
 	a.save()
 	a.watchQuotes()
 }
@@ -2148,6 +2121,9 @@ func (a *application) names(sym string) (base, quote string) {
 	if code, ok := strings.CutPrefix(sym, "EXNESS:"); ok { // the account's own code: XAUUSD, XAUUSDm
 		return code, ""
 	}
+	if code, ok := strings.CutPrefix(sym, "MT5:"); ok { // the terminal's own code: EURUSD.a, #AAPL
+		return code, ""
+	}
 	return splitPair(market.Code(sym)) // a perpetual: as its pair
 }
 
@@ -2193,6 +2169,9 @@ func (a *application) tick(sym string) float64 {
 	if i, ok := a.exnessByID[sym]; ok && a.exnessList[i].Tick > 0 {
 		return a.exnessList[i].Tick
 	}
+	if i, ok := a.mt5ByID[sym]; ok && a.mt5List[i].Tick > 0 {
+		return a.mt5List[i].Tick
+	}
 	if i, ok := a.bqByID[sym]; ok && a.bqList[i].Tick > 0 {
 		return a.bqList[i].Tick // the search knows its markets' steps before they are opened
 	}
@@ -2214,6 +2193,12 @@ func (a *application) after(sym string) string {
 		}
 		return ""
 	}
+	if market.IsMT5(sym) { // what the broker calls it: "Euro vs US Dollar"
+		if i, ok := a.mt5ByID[sym]; ok && a.mt5List[i].Name != "" {
+			return " " + a.mt5List[i].Name
+		}
+		return ""
+	}
 	if market.IsOanda(sym) { // what it is, as OANDA names it: "Gold/USD"
 		if s, ok := a.infos[sym]; ok && s.Desc != "" {
 			return " " + lang.T(s.Desc)
@@ -2227,7 +2212,7 @@ func (a *application) after(sym string) string {
 		return suffix(quote)
 	}
 	in := popularByID[sym]
-	for _, d := range a.stockDirs() {
+	for _, d := range []*stockDir{&a.us, &a.nse} {
 		if i, ok := d.byID[sym]; ok {
 			in = d.list[i]
 		}
@@ -2305,6 +2290,9 @@ func (a *application) venue(sym string) string {
 	if market.IsExness(sym) {
 		return "Exness"
 	}
+	if market.IsMT5(sym) {
+		return "MT5"
+	}
 	if market.IsBiquote(sym) {
 		return "Biquote"
 	}
@@ -2341,6 +2329,9 @@ func exchangeTag(sym string) string {
 	}
 	if market.IsExness(sym) {
 		return "Exness"
+	}
+	if market.IsMT5(sym) {
+		return "MT5"
 	}
 	if market.IsBiquote(sym) {
 		return "Biquote"

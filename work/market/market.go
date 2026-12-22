@@ -37,30 +37,23 @@ var (
 	_ Feed = Oanda{}
 	_ Feed = Biquote{}
 	_ Feed = Exness{}
+	_ Feed = MT5{}
 )
 
 func get(ctx context.Context, c *http.Client, u string) ([]byte, error) {
+	if c == nil {
+		c = http.DefaultClient
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
-	}
-	return send(c, req)
-}
-
-// send sends req through c, as a browser would unless req names its own
-// user agent, and reads the answer: a *StatusError for one other than 200.
-func send(c *http.Client, req *http.Request) ([]byte, error) {
-	if c == nil {
-		c = http.DefaultClient
 	}
 	if d, ok := resting(c, req.URL.Host); ok {
 		return nil, restingError(req.URL.Host, d)
 	}
 	// Yahoo answers 429 to curl's and Go's default user agents.
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "Mozilla/5.0")
-	}
-	if u := req.URL.String(); strings.Contains(u, ".eastmoney.com/") || strings.Contains(u, "/api/qt/") {
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	if strings.Contains(u, ".eastmoney.com/") || strings.Contains(u, "/api/qt/") {
 		// As Eastmoney's own quote pages ask: it shuts out who asks otherwise
 		// and too much.
 		req.Header.Set("Referer", "https://quote.eastmoney.com/")
