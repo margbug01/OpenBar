@@ -182,6 +182,71 @@ Download `v0.20.4` from [GitHub Releases](https://github.com/margbug01/OpenBar/r
 - **Linux (x64, GTK 4.14+)**: Install `OpenBar-v0.20.4-linux-amd64.deb` (Debian 13+, Ubuntu 24.04+) or `OpenBar-v0.20.4-linux-amd64.rpm` (Fedora, openSUSE), which pull in GTK and add the `openbar` command; on Arch Linux, download `PKGBUILD` and run `makepkg -si`; or install for your user in `~/.local`, where in-app updates work, with `curl -fsSL https://github.com/margbug01/OpenBar/releases/latest/download/install.sh | sh`. Packages from deb, rpm or the PKGBUILD update with the next package, not in the app.
 - **Language & self-updates**: Follows OS locale automatically (English or Simplified Chinese; switchable under **Settings › Canvas › Language**). Checks GitHub on startup and every 12 hours, applying Ed25519-verified binary delta patches via **Settings › About**.
 
+## MT5 data (use your own MetaTrader 5 as the data source)
+
+This fork adds **MT5** as a data source. Every symbol your MetaTrader 5 broker offers shows up in
+OpenBar as `MT5:SYMBOL`: forex, metals, indices, crypto CFDs, stocks, and anything else your broker lists.
+You get MT5's own candles and timeframes, live bars, and live prices, with no API key and no extra account.
+
+> **Status:** early version. It was written against a simulated terminal and needs more testing on real
+> brokers. Please [open an issue](../../issues) if something looks wrong.
+
+**What you need**
+
+- Windows 10 or 11 (64-bit)
+- MetaTrader 5, installed and logged in to any account (a demo account works)
+- Python 3.12 (64-bit)
+
+**Set up**
+
+1. Open MT5 and log in. Keep it open.
+2. Install the parts the bridge needs. In Command Prompt:
+   ```
+   pip install MetaTrader5 aiohttp tzdata
+   ```
+3. Start the bridge from the `tools/mt5_bridge` folder:
+   ```
+   python mt5_bridge.py --server-tz ny
+   ```
+   You should see `OpenBar MT5 bridge on http://127.0.0.1:8765`. Keep this window open.
+4. Start OpenBar. Click the symbol name at the top, or press `Ctrl+K`, and search for your symbol.
+   Pick the result named `MT5:...`. If you started OpenBar first, it finds the bridge within about 15 seconds.
+
+**Server time (important)**
+
+MT5 stamps candles in your broker's server time. The bridge converts them to UTC, so it must know your
+broker's offset. In MT5, check it with any "server time vs GMT" indicator.
+
+| Your broker | Start the bridge with |
+| --- | --- |
+| UTC+2 in winter, UTC+3 in US summer (most forex brokers) | `--server-tz ny` |
+| A fixed offset, for example always UTC+3 | `--server-tz 3` |
+| On UTC | `--server-tz 0` |
+| Not sure | leave it out (`auto`): it reads the offset from a live tick while markets are open |
+
+If candles look shifted by 1 to 3 hours compared with MT5, this setting is the cause.
+
+**Options**
+
+| Option | What it does |
+| --- | --- |
+| `--port 8766` | Use another port. Set the environment variable `OPENBAR_MT5_URL=http://127.0.0.1:8766` before starting OpenBar. |
+| `--terminal "C:\...\terminal64.exe"` | Pick a specific or portable MT5 install. Run one bridge per terminal, each on its own port. |
+
+**Good to know**
+
+- **Read-only.** The bridge only reads prices and candles. It cannot place, change, or close orders.
+- **Private.** It listens on your own computer only and refuses requests that come from web pages.
+- **Market Watch.** Opening a symbol that is not in MT5's Market Watch adds it there. MT5 limits how many
+  symbols Market Watch can hold, so remove the ones you no longer use.
+- **Prices and volume.** Bars use the bid price and MT5's tick volume. There are no seconds bars.
+- **Your broker's data.** The prices come from your own broker account. Check your broker's terms before
+  you share or resell them.
+- **No MT5 handy?** `python test_bridge.py` in `tools/mt5_bridge` runs the bridge against a fake terminal.
+
+*MetaTrader is a trademark of MetaQuotes Ltd. This project is not affiliated with MetaQuotes or any broker.
+OpenBar is by [margbug01](https://github.com/margbug01/OpenBar) and is MIT licensed.*
+
 ### Build from Source
 
 Requires [Go](https://go.dev/dl/) (Go downloads toolchain 1.27.3 automatically if needed):
