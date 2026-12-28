@@ -1,11 +1,11 @@
 module candle
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.0
-	github.com/egoist/mygo v1.0.0-beta.15
+	github.com/egoist/mygo v1.0.0-beta.17
 	github.com/mozillazg/go-pinyin v0.21.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	golang.org/x/crypto v0.57.0

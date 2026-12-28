@@ -1878,7 +1878,7 @@ func (a *application) paramControl(kind *indKind, ind *indicator, id string, j i
 		}).Label(label)
 	default:
 		paramsValue := ui.NewSignal(ind.Params[j])
-		ui.NumberInput(paramsValue, pd.lo, pd.hi, pd.step).OnChange(func() { ind.Params[j] = paramsValue.Peek(); a.refreshIndicator() }).Key(key).Style(mygostyle.Width(narrow), mygostyle.NoShrink(true)).Label(label)
+		ui.NumberInput(paramsValue, pd.lo, pd.hi, pd.step, ui.NumberInputOptions{KeepPrecision: !pd.whole}).OnChange(func() { ind.Params[j] = paramsValue.Peek(); a.refreshIndicator() }).Key(key).Style(mygostyle.Width(narrow), mygostyle.NoShrink(true)).Label(label)
 	}
 }
 

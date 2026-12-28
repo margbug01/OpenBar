@@ -400,7 +400,7 @@ func (a *application) candlesPage(t *ui.Theme, k palette) {
 		}
 		row("砖块大小", func() {
 			renkoBoxValue := ui.NewSignal(st.RenkoBox)
-			ui.NumberInput(renkoBoxValue, 0, 1e12, step).OnChange(func() { st.RenkoBox = renkoBoxValue.Peek() }).Key("renko-box").Style(s.NoShrink(true)).Label(lang.T("砖块大小"))
+			ui.NumberInput(renkoBoxValue, 0, 1e12, step, preciseInput).OnChange(func() { st.RenkoBox = renkoBoxValue.Peek() }).Key("renko-box").Style(s.NoShrink(true)).Label(lang.T("砖块大小"))
 			ui.Text(lang.T("0 为自动 (ATR)")).Style(s.FontSize(12), s.TextColor(t.TextMuted), s.Grow(1), s.MinWidth(0))
 		})
 		a.checkRow(&st.RenkoWicks, "显示影线", func() {
