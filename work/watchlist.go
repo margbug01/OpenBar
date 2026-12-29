@@ -7,12 +7,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"candle/colorchange"
 	"candle/lang"
 	"candle/market"
+	"candle/priceflash"
 )
 
 // The watchlist goes by market: coins, futures and US stocks each under a
@@ -1146,19 +1149,40 @@ func (a *application) watchDetail(t *ui.Theme, k palette) {
 			// Below the name, what does not fit the height dragged scrolls.
 			ui.ScrollView().Key("watch-detail-body").Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0)).Children(func() {
 				type detail struct {
-					desc, status string
-					ink          mygostyle.Color
-					last, from   float64
-					ok, moved    bool
-					stats        [4][2]string
-					ext          market.ExtQuote
-					extended     bool
+					desc, status             string
+					ink                      mygostyle.Color
+					last, from               float64
+					ok, moved                bool
+					stats                    [4][2]string
+					ext                      market.ExtQuote
+					extended                 bool
+					flashDir                 int
+					flashStart               time.Time
+					flashPrefix, flashSuffix string
 				}
+				var prevLast float64
+				var prevText string
+				var flashStart time.Time
+				var flashDir int
+				var flashPrefix, flashSuffix string
 				read := func() detail {
 					var d detail
 					d.desc = a.describe(a.symbol)
 					d.status, d.ink = a.streamState(t, k)
 					d.last, d.from, _, d.ok, d.moved = a.lastPrice()
+					if d.ok && d.last > 0 {
+						text := a.commaPrice(m.symbol, d.last)
+						if prevText != "" && text != prevText {
+							if dir := priceflash.Direction(prevLast, d.last); dir != 0 {
+								flashDir, flashStart = dir, c.Now()
+								flashPrefix, flashSuffix = priceflash.Split(prevText, text)
+							}
+						}
+						prevLast, prevText = d.last, text
+					} else {
+						prevLast, prevText = 0, ""
+					}
+					d.flashDir, d.flashStart, d.flashPrefix, d.flashSuffix = flashDir, flashStart, flashPrefix, flashSuffix
 					copy(d.stats[:], a.detailStats(d.from, d.moved))
 					d.ext, d.extended = a.extQuote(a.symbol)
 					return d
@@ -1172,11 +1196,49 @@ func (a *application) watchDetail(t *ui.Theme, k palette) {
 					}
 					return [2]uint64{uint64(a.watchRevision.Get()), revision}
 				}, func(_, _ [2]uint64) { data.Set(read()) })
+				tick := ui.NewSignal(0)
+				type flashState struct {
+					start time.Time
+					dir   int
+				}
+				var cancelFlash func()
+				ui.OnCleanup(func() {
+					if cancelFlash != nil {
+						cancelFlash()
+					}
+				})
+				ui.Watch(func() flashState {
+					d := data.Get()
+					return flashState{d.flashStart, d.flashDir}
+				}, func(f, _ flashState) {
+					if cancelFlash != nil {
+						cancelFlash()
+						cancelFlash = nil
+					}
+					if f.dir == 0 || f.start.IsZero() {
+						return
+					}
+					if d := f.start.Add(priceflash.Duration).Sub(c.Now()); d > 0 {
+						cancelFlash = c.After(d, func() { tick.Update(func(n int) int { return n + 1 }) })
+					}
+				})
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 					ui.Text(func() string { return data.Get().desc }).Style(mygostyle.FontSize(12), mygostyle.TextColor(t.TextMuted), mygostyle.SingleLine(true), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 14))
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 14, 0, 14), mygostyle.Gap(6), mygostyle.Align(mygostyle.End), mygostyle.Wrap(true)).Children(func() {
 						ui.Show(func() bool { return data.Get().ok }, func() {
-							ui.Text(func() string { return a.commaPrice(m.symbol, data.Get().last) }).Style(mygostyle.FontSize(26), mygostyle.FontWeight(700), mygostyle.FontFeatures("tnum"), mygostyle.TextColor(k.text), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+							ui.Spans(func() []ui.Span {
+								tick.Get()
+								d := data.Get()
+								if d.flashDir != 0 && priceflash.Active(d.flashStart, c.Now()) {
+									col := colorchange.Color(float64(d.flashDir), t.Dark)
+									var spans []ui.Span
+									if d.flashPrefix != "" {
+										spans = append(spans, ui.Span{Text: d.flashPrefix, Style: mygostyle.Of(mygostyle.TextColor(k.text))})
+									}
+									return append(spans, ui.Span{Text: d.flashSuffix, Style: mygostyle.Of(mygostyle.TextColor(col))})
+								}
+								return []ui.Span{{Text: a.commaPrice(m.symbol, d.last), Style: mygostyle.Of(mygostyle.TextColor(k.text))}}
+							}).PassThrough(true).Style(mygostyle.FontSize(26), mygostyle.FontWeight(700), mygostyle.FontFeatures("tnum"), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 							if quote != "" {
 								ui.Text(quote).Style(mygostyle.FontSize(12), mygostyle.TextColor(t.TextMuted), mygostyle.SingleLine(true), mygostyle.NoShrink(true), mygostyle.Margin(0, 0, 5, 0))
 							}

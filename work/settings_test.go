@@ -464,8 +464,8 @@ func TestInkShowsOnTheBackground(t *testing.T) {
 		t.Fatalf("without a border, a white bar's ink is %+v, want the text's", c)
 	}
 	st.BorderUp = hexColor(mygostyle.Hex("#000000"))
-	if c := k.withInk(st, mygostyle.Hex("#ffffff")).move(1); luma(c) > 0.2 {
-		t.Fatalf("a move up reads in %+v on white", c)
+	if c := k.withInk(st, mygostyle.Hex("#ffffff")).move(1); c != k.up {
+		t.Fatalf("a move up reads in %+v on white, want the theme's green %+v", c, k.up)
 	}
 	if onColor(mygostyle.Hex("#ffffff")) == mygostyle.Hex("#ffffff") {
 		t.Fatal("white text on a white label")

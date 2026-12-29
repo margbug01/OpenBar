@@ -12,8 +12,10 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"candle/colorchange"
 	"candle/lang"
 	"candle/market"
+	"candle/priceflash"
 )
 
 const (
@@ -1999,10 +2001,19 @@ func (a *application) quoteRow(t *ui.Theme, k palette, sym string, nums []shownC
 			})
 		})
 		type values struct {
-			price, move, pct string
-			ink              mygostyle.Color
+			price, move, pct         string
+			ink                      mygostyle.Color
+			flashDir                 int
+			flashStart               time.Time
+			flashPrefix, flashSuffix string
 		}
 		day := modelValue(a, func() dayOpen { return a.dayOpens[sym] })
+		c := ui.Current()
+		var prevLast float64
+		var prevText string
+		var flashStart time.Time
+		var flashDir int
+		var flashPrefix, flashSuffix string
 		quote := ui.NewMemo(func() values {
 			day.Get()
 			a.watchRevision.Get()
@@ -2010,11 +2021,46 @@ func (a *application) quoteRow(t *ui.Theme, k palette, sym string, nums []shownC
 			price, move, pct, col := "—", "", "", t.TextMuted
 			if hasQ {
 				price = a.commaPrice(sym, q.Last)
+				if prevText != "" && prevText != price {
+					if dir := priceflash.Direction(prevLast, q.Last); dir != 0 {
+						flashDir, flashStart = dir, c.Now()
+						flashPrefix, flashSuffix = priceflash.Split(prevText, price)
+					}
+				}
+				prevLast, prevText = q.Last, price
 				if chg, ok := a.change(sym, q); ok { // from when the day began
 					move, pct, col = a.signedPrice(sym, q.Last-q.Last/(1+chg)), lang.Signed(fmt.Sprintf("%+.2f%%", chg*100)), k.move(chg)
 				}
+			} else {
+				prevLast, prevText = 0, ""
 			}
-			return values{price, move, pct, col}
+			return values{price, move, pct, col, flashDir, flashStart, flashPrefix, flashSuffix}
+		})
+		tick := ui.NewSignal(0)
+		type flashState struct {
+			start time.Time
+			dir   int
+		}
+		var cancelFlash func()
+		ui.OnCleanup(func() {
+			if cancelFlash != nil {
+				cancelFlash()
+			}
+		})
+		ui.Watch(func() flashState {
+			v := quote.Get()
+			return flashState{v.flashStart, v.flashDir}
+		}, func(f, _ flashState) {
+			if cancelFlash != nil {
+				cancelFlash()
+				cancelFlash = nil
+			}
+			if f.dir == 0 || f.start.IsZero() {
+				return
+			}
+			if d := f.start.Add(priceflash.Duration).Sub(c.Now()); d > 0 {
+				cancelFlash = c.After(d, func() { tick.Update(func(n int) int { return n + 1 }) })
+			}
 		})
 		size := func(of func(string) (float64, bool)) func() string {
 			return ui.NewMemo(func() string {
@@ -2031,7 +2077,19 @@ func (a *application) quoteRow(t *ui.Theme, k palette, sym string, nums []shownC
 			}
 			switch n.key {
 			case "last":
-				cell(func() string { return quote.Get().price }, 14, func() mygostyle.Color { return k.text }).Style(mygostyle.FontWeight(500))
+				ui.Spans(func() []ui.Span {
+					tick.Get()
+					v := quote.Get()
+					if v.flashDir != 0 && priceflash.Active(v.flashStart, c.Now()) {
+						col := colorchange.Color(float64(v.flashDir), t.Dark)
+						var spans []ui.Span
+						if v.flashPrefix != "" {
+							spans = append(spans, ui.Span{Text: v.flashPrefix, Style: mygostyle.Of(mygostyle.TextColor(k.text))})
+						}
+						return append(spans, ui.Span{Text: v.flashSuffix, Style: mygostyle.Of(mygostyle.TextColor(col))})
+					}
+					return []ui.Span{{Text: v.price, Style: mygostyle.Of(mygostyle.TextColor(k.text))}}
+				}).PassThrough(true).Style(mygostyle.FontSize(14), mygostyle.FontWeight(500), mygostyle.FontFeatures("tnum"), mygostyle.Width(n.w), mygostyle.NoShrink(true), mygostyle.TextAlign(mygostyle.End), mygostyle.SingleLine(true))
 			case "chg":
 				cell(func() string { return quote.Get().move }, 13, func() mygostyle.Color { return quote.Get().ink })
 			case "pct":

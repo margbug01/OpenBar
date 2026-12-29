@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"candle/colorchange"
 	"candle/market"
 )
 
@@ -561,5 +563,124 @@ func TestWatchlistVenueSections(t *testing.T) {
 	}
 	if !slices.Equal(syms, []string{"Oanda:XAUUSD", "Biquote:XAUUSD"}) {
 		t.Fatalf("the rows are %v", syms)
+	}
+}
+
+// The watchlist's changes keep the theme's green, red and grey whatever the
+// candles and ink colors are.
+func TestWatchChangeColorsIgnoreCandles(t *testing.T) {
+	candleUp, candleDown := hexColor(mygostyle.Hex("#ff00ff")), hexColor(mygostyle.Hex("#00ffff"))
+	for _, dark := range []bool{false, true} {
+		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {
+			a := testApp()
+			a.set.Chart.Up, a.set.Chart.Down = candleUp, candleDown
+			a.set.Chart.Ink = "custom"
+			a.set.Chart.InkUp, a.set.Chart.InkDown = hexColor(mygostyle.Hex("#ffff00")), hexColor(mygostyle.Hex("#00ff00"))
+			day := a.dayStart(time.Now())
+			for sym, q := range map[string][2]float64{"ETHUSDT": {1234.5, 1000}, "SOLUSDT": {100, 100}, "BNBUSDT": {600, 900}} {
+				a.quotes[sym] = market.Ticker{Symbol: sym, Last: q[0]}
+				a.dayOpens[sym] = dayOpen{day: day, price: q[1]}
+			}
+			tt := newTester(a, dark)
+			defer tt.Close()
+			for _, c := range []struct {
+				label string
+				v     float64
+			}{
+				{"+23.45%", 1},
+				{"+0.00%", 0},
+				{"-33.33%", -1},
+			} {
+				r := findBounds(t, tt, c.label)
+				if n := inkIn(tt, r, colorchange.Color(c.v, dark)); n < 8 {
+					t.Errorf("%s: %d pixels of its trend color in %v", c.label, n, r)
+				}
+				for _, wrong := range []mygostyle.Color{mygostyle.Color(candleUp), mygostyle.Color(candleDown), mygostyle.Hex("#ffff00"), mygostyle.Hex("#00ff00")} {
+					if n := inkIn(tt, r, wrong); n > 0 {
+						t.Errorf("%s: %d pixels of the custom color %+v in %v", c.label, n, wrong, r)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A price tick flashes the changed suffix of the watchlist's price green up
+// and red down for half a second, then returns to the text color.
+func TestWatchPriceFlashSuffix(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {
+			a := testApp()
+			a.quotes["ETHUSDT"] = market.Ticker{Symbol: "ETHUSDT", Last: 1234.5}
+			a.dayOpens["ETHUSDT"] = dayOpen{day: a.dayStart(time.Now()), price: 1000}
+			tt := newTester(a, dark)
+			defer tt.Close()
+			k := paletteFor(dark)
+			up, down := colorchange.Color(1, dark), colorchange.Color(-1, dark)
+			for _, step := range []struct {
+				price string
+				last  float64
+				want  mygostyle.Color
+			}{
+				{"1,235.5000", 1235.5, up},
+				{"1,200.0000", 1200, down},
+			} {
+				a.quotes["ETHUSDT"] = market.Ticker{Symbol: "ETHUSDT", Last: step.last}
+				a.refreshWatch()
+				tt.Frame()
+				tt.Frame()
+				r := findBounds(t, tt, step.price)
+				if n := inkIn(tt, r, step.want); n < 20 {
+					t.Errorf("%s: %d pixels of the flash color in %v", step.price, n, r)
+				}
+				if n := inkIn(tt, r, k.text); n < 5 {
+					t.Errorf("%s: %d pixels of the plain text color in %v, the prefix must not flash", step.price, n, r)
+				}
+				if n := inkIn(tt, r, map[bool]mygostyle.Color{true: down, false: up}[step.want == up]); n > 0 {
+					t.Errorf("%s: %d pixels of the other direction's color in %v", step.price, n, r)
+				}
+				tt.Advance(600 * time.Millisecond)
+				if n := inkIn(tt, findBounds(t, tt, step.price), step.want); n > 0 {
+					t.Errorf("%s: %d pixels of the flash color left after the flash", step.price, n)
+				}
+			}
+		})
+	}
+}
+
+// The detail's last price flashes its changed suffix on a live tick too.
+func TestWatchDetailPriceFlash(t *testing.T) {
+	a := testApp()
+	a.set.Chart.WatchDetail = true
+	a.set.Watch = []string{"ETHUSDT"} // the detail's market has no row of its own
+	a.quotes["ETHUSDT"] = market.Ticker{Symbol: "ETHUSDT", Last: 100}
+	tt := newTester(a, true)
+	defer tt.Close()
+	k := paletteFor(true)
+	up, down := colorchange.Color(1, true), colorchange.Color(-1, true)
+	for _, step := range []struct {
+		delta float64
+		want  mygostyle.Color
+	}{{10.5, up}, {-15.25, down}} {
+		last := a.bars[len(a.bars)-1].C + step.delta
+		a.bars[len(a.bars)-1].C = last
+		q := a.quotes["BTCUSDT"]
+		q.Last = last
+		a.quotes["BTCUSDT"] = q
+		a.refreshWatch()
+		tt.Frame()
+		tt.Frame()
+		price := a.commaPrice("BTCUSDT", last)
+		r := findBounds(t, tt, price)
+		if n := inkIn(tt, r, step.want); n < 10 {
+			t.Errorf("%s: %d pixels of the flash color in %v", price, n, r)
+		}
+		if n := inkIn(tt, r, k.text); n < 5 {
+			t.Errorf("%s: %d pixels of the plain text color in %v, the prefix must not flash", price, n, r)
+		}
+		tt.Advance(600 * time.Millisecond)
+		if n := inkIn(tt, findBounds(t, tt, price), step.want); n > 0 {
+			t.Errorf("%s: %d pixels of the flash color left after the flash", price, n)
+		}
 	}
 }

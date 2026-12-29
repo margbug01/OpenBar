@@ -11,6 +11,7 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"candle/colorchange"
 	"candle/lang"
 	"candle/market"
 )
@@ -24,6 +25,7 @@ type palette struct {
 	up, down, amber                            mygostyle.Color // up and down for text, lines and labels, set by withInk
 	bodyUp, bodyDown                           mygostyle.Color // the candles' bodies, rising and falling
 	cross, label, onLabel                      mygostyle.Color
+	dark                                       bool // the theme these colors came from: move picks its green and red
 }
 
 func paletteFor(dark bool) palette {
@@ -56,7 +58,7 @@ func (st *style) palette(dark bool) palette {
 func themePalette(dark bool) palette {
 	if dark {
 		return palette{
-			bg: mygostyle.Hex("#131722"), sel: mygostyle.Hex("#1e222d"), strip: mygostyle.Hex("#0b0e14"), line: mygostyle.Hex("#2a2e39"), grid: mygostyle.RGBA(255, 255, 255, 0.045),
+			dark: true, bg: mygostyle.Hex("#131722"), sel: mygostyle.Hex("#1e222d"), strip: mygostyle.Hex("#0b0e14"), line: mygostyle.Hex("#2a2e39"), grid: mygostyle.RGBA(255, 255, 255, 0.045),
 			field: mygostyle.Hex("#1e222d"), chip: mygostyle.Hex("#2a2e39"), hover: mygostyle.RGBA(255, 255, 255, 0.05), chosen: mygostyle.RGBA(41, 98, 255, 0.2),
 			text: mygostyle.Hex("#d1d4dc"), muted: mygostyle.Hex("#787b86"), accent: mygostyle.Hex("#2962ff"),
 			up: mygostyle.Hex("#26a69a"), down: mygostyle.Hex("#ef5350"), amber: mygostyle.Hex("#f0b90b"),
@@ -86,13 +88,9 @@ func (k palette) apply(t *ui.Theme) {
 // breaks is the day lines' color unless the settings say otherwise.
 func (k palette) breaks() mygostyle.Color { return k.accent.Alpha(0.55) }
 
-// move is the color of text telling a move up or down.
-func (k palette) move(v float64) mygostyle.Color {
-	if v >= 0 {
-		return k.up
-	}
-	return k.down
-}
+// move is the color of text telling a move up or down: the theme's green,
+// red or grey, whatever the candles and ink colors are.
+func (k palette) move(v float64) mygostyle.Color { return colorchange.Color(v, k.dark) }
 
 // withInk sets the colors labels, text and lines take for up and down, as
 // st.Ink says. Automatic, they are up and down, unless one is lost on the
