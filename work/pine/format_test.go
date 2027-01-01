@@ -3,6 +3,7 @@ package pine
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,5 +121,21 @@ log.info(str.format("'{0}' ''"))
 	checkPlot(t, m, 0, 1)
 	if len(m.Logs) != 1 || m.Logs[0].Msg != "{0} '" {
 		t.Fatalf("logs = %+v", m.Logs)
+	}
+}
+
+// A large number, such as a bar's time, is written as it is.
+func TestLargeNumberText(t *testing.T) {
+	for v, want := range map[float64]string{
+		1704115800000:  "1704115800000",
+		-1704115800000: "-1704115800000",
+		123456789.125:  "123456789.125",
+		0.123456789:    "0.12345679",
+		1e301:          "1" + strings.Repeat("0", 301),
+		math.Inf(1):    "+Inf",
+	} {
+		if got := numText(v); got != want {
+			t.Errorf("numText(%v) = %s, want %s", v, got, want)
+		}
 	}
 }
