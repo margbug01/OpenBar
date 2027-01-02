@@ -3182,4 +3182,7 @@ var es = map[string]string{
 	"重新选点…":              "Restablecer puntos…",
 	"点击图表选点 %d/%d：%s":    "Haz clic en el gráfico para fijar el punto %d/%d: %s",
 	"点击指标的副图选点 %d/%d：%s": "Haz clic en su panel para fijar el punto %d/%d: %s",
+
+	"request.security 集合超过 %d 个值的内存限制":   "Las colecciones de request.security exceden el límite de memoria de %d valores",
+	"request.security 的表达式不能返回绘图或不支持的集合": "Las expresiones de request.security no pueden devolver dibujos ni colecciones no compatibles",
 }

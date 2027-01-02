@@ -585,6 +585,18 @@ func (c *compiler) arrayCall(name string, recv *cx, x *callX, sc *scope) (cx, er
 		return cx{}, errAt(x.t, "%s 的第一个参数要是数组", fn)
 	}
 	id := a[0]
+	// A top-level mutation is part of a persistent global array's value
+	// when request.security replays that array in its own context.
+	switch name {
+	case "push", "concat", "pop", "set", "clear", "shift", "remove", "sort", "fill", "reverse", "insert", "unshift":
+		if id.histSlot > 0 && c.depth == 0 && c.top != nil {
+			for _, v := range c.global.vars {
+				if v.k == kFloat && v.arr && v.slot == id.histSlot-1 && len(v.replay) > 0 && v.replay[len(v.replay)-1] != c.top {
+					v.replay = append(v.replay, c.top)
+				}
+			}
+		}
+	}
 	rest, err := c.arrayArgs(x, id.elem, op.params, a[1:])
 	if err != nil {
 		return cx{}, err

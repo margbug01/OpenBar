@@ -51,6 +51,8 @@ type secCall struct {
 	ignoreSymbol func(*Machine) bool
 	ignoreTF     func(*Machine) bool
 	text         []bool // by slot, whether it holds texts, by their numbers in the sub script's run
+	refs         []ref  // by result slot, what it refers to
+	types        map[string]*udt
 }
 
 // secRun is a secCall worked out on the bars of a run.
@@ -186,7 +188,7 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 	sub := &Script{Precision: -1, Format: "inherit", MaxLabels: defaultObjects, MaxLines: defaultObjects, MaxBoxes: defaultObjects, MaxPolylines: defaultObjects,
 		src: c.s.src, declared: true, Version: c.s.Version}
 	cc := &compiler{s: sub, funcs: c.funcs, methods: c.methods, types: c.types, enums: c.enums, times: c.times, global: &scope{vars: map[string]*variable{}},
-		lazy: c.lazy, version: c.version, assigned: c.assigned, outer: sc, inOuter: map[string]bool{}}
+		lazy: c.lazy, version: c.version, assigned: c.assigned, outer: sc, outerGlobal: c.global, outerTop: c.top, inOuter: map[string]bool{}, replayed: map[stmt]bool{}}
 	v, err := cc.value(ex, cc.global)
 	if err != nil {
 		return cx{}, err
@@ -198,6 +200,26 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 				return cx{}, errAt(ex.at(), "request.security_lower_tf 的表达式不能返回集合或对象 ID")
 			}
 		}
+	} else {
+		call.refs, call.types = []ref{v.ref}, c.types
+		if v.k == kTuple {
+			call.refs = v.refs
+		}
+		for _, r := range call.refs {
+			if !c.securityDataType(r, map[string]bool{}) {
+				return cx{}, errAt(ex.at(), "request.security 的表达式不能返回绘图或不支持的集合")
+			}
+			if securityData(r, call.types) {
+				c.s.arrays, c.s.objects, c.s.udts = true, true, true
+			}
+		}
+	}
+	store := func(m *Machine, j int, value float64) {
+		slot := call.slots[j]
+		m.buf[slot][m.i] = value
+		if j < len(call.refs) && securityData(call.refs[j], call.types) {
+			m.saveSecuritySnapshot(slot, call.refs[j], value, call.types)
+		}
 	}
 	switch v.k {
 	case kStr:
@@ -207,20 +229,20 @@ func (c *compiler) security(x *callX, sc *scope) (cx, error) {
 		call.text = []bool{true}
 		slot := cc.slot(seriesBuffer, false)
 		call.slots = []int{slot}
-		sub.run = append(cc.preRun, func(m *Machine) { m.buf[slot][m.i] = m.intern(v.s(m)) })
+		sub.run = append(cc.securityReplayRun(), func(m *Machine) { m.buf[slot][m.i] = m.intern(v.s(m)) })
 	case kFloat:
 		slot := cc.slot(seriesBuffer, false)
 		call.slots, call.text = []int{slot}, []bool{false}
-		sub.run = append(cc.preRun, func(m *Machine) { m.buf[slot][m.i] = v.f(m) })
+		sub.run = append(cc.securityReplayRun(), func(m *Machine) { store(m, 0, v.f(m)) })
 	case kTuple:
 		slots, text := make([]int, v.n), make([]bool, v.n)
 		for j := range slots {
 			slots[j], text[j] = cc.slot(seriesBuffer, false), v.textAt(j)
 		}
 		call.slots, call.text = slots, text
-		sub.run = append(cc.preRun, func(m *Machine) {
+		sub.run = append(cc.securityReplayRun(), func(m *Machine) {
 			for j, t := range v.tu(m) {
-				m.buf[slots[j]][m.i] = t
+				store(m, j, t)
 			}
 		})
 	default:
@@ -313,42 +335,107 @@ func (c *compiler) outerName(t token) (cx, bool, error) {
 	if v.init != nil {
 		body = []stmt{&declS{t: v.tok, name: t.text, x: v.init}}
 	}
-	if len(body) > 0 && !c.inOuter[t.text] {
+	// Replaying a whole statement that contains this very request would
+	// compile the request again. The preceding part of that block is not
+	// separately replayable yet; fail rather than recurse or omit updates.
+	if len(body) > 0 && !c.inOuter[t.text] && !slices.Contains(body, c.outerTop) {
 		c.inOuter[t.text] = true
-		run, err := c.block(body, c.global)
+		global := c.outerGlobal != nil && c.outerGlobal.vars[t.text] == v
+		err := c.replaySecurity(body, global)
 		delete(c.inOuter, t.text)
 		if err != nil {
 			return cx{}, true, err
 		}
-		c.preRun = append(c.preRun, run...)
 		out, err := c.name(t, c.global)
 		return out, true, err
 	}
 	return cx{}, true, errAt(t, "request.security 里的 %s 是按图表的 K 线算的，OpenBar 还不能把它搬到别的周期上算", t.text)
 }
 
+// A top-level update can affect several requested globals. Compile it only
+// once and run the original top-level statements in source order. Synthetic
+// function parameter initializers follow their global dependencies.
+type securityReplayStep struct {
+	at  int
+	run func(*Machine)
+}
+
+func (c *compiler) replaySecurity(body []stmt, global bool) error {
+	for _, st := range body {
+		if c.replayed[st] {
+			continue
+		}
+		c.replayed[st] = true
+		top := c.top
+		run, err := c.block([]stmt{st}, c.global)
+		c.top = top
+		if err != nil {
+			return err
+		}
+		at := math.MaxInt
+		if global {
+			switch st := st.(type) {
+			case *declS:
+				at = st.t.start
+			case *assignS:
+				at = st.t.start
+			case *exprS:
+				at = st.x.at().start
+			case *forS:
+				at = st.t.start
+			case *forInS:
+				at = st.t.start
+			case *whileS:
+				at = st.t.start
+			}
+		}
+		for _, f := range run {
+			c.preRun = append(c.preRun, securityReplayStep{at, f})
+		}
+	}
+	return nil
+}
+
+func (c *compiler) securityReplayRun() []func(*Machine) {
+	slices.SortStableFunc(c.preRun, func(a, b securityReplayStep) int { return cmp.Compare(a.at, b.at) })
+	run := make([]func(*Machine), len(c.preRun))
+	for i, s := range c.preRun {
+		run[i] = s.run
+	}
+	return run
+}
+
 // secValue is value j of call on the bar m is on.
 func (m *Machine) secValue(call *secCall, j int) float64 {
 	r := m.securityRun(call)
 	lookahead, gaps := call.lookahead(m), call.gaps(m)
+	k := -1
 	if r.ext != nil {
-		return r.ext.value(r, call.slots[j], m.i, lookahead, gaps)
-	}
-	at := func(i int) int {
-		if i < 0 {
-			return -1
+		k = r.ext.index(m.i, lookahead, gaps)
+	} else {
+		at := func(i int) int {
+			if i < 0 {
+				return -1
+			}
+			k := r.of[i]
+			if !lookahead && i < len(m.bars)-1 && r.of[i+1] == k {
+				k--
+			}
+			return k
 		}
-		k := r.of[i]
-		if !lookahead && i < len(m.bars)-1 && r.of[i+1] == k {
-			k--
+		k = at(m.i)
+		if gaps && at(m.i-1) == k {
+			k = -1
 		}
-		return k
 	}
-	k := at(m.i)
-	if k < 0 || gaps && at(m.i-1) == k {
+	if k < 0 {
 		return nan
 	}
-	return r.sub.buf[call.slots[j]][k]
+	slot := call.slots[j]
+	if j < len(call.refs) && securityData(call.refs[j], call.types) {
+		return r.sub.secSnapshots[slot][k].materialize(m, call.refs[j], call.types)
+	}
+	return r.sub.buf[slot][k]
 }
 
 func (m *Machine) securityRun(call *secCall) *secRun {

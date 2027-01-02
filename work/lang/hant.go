@@ -3570,6 +3570,9 @@ var hant = map[string]string{
 	"，%d 个没认出：%s":                       "，%d 個沒認出：%s",
 	"，跳过 %d 个：":                         "，跳過 %d 個：",
 	"；本机已有同名脚本，保留了本机版本：%s":              "；本機已有同名腳本，保留了本機版本：%s",
+
+	"request.security 集合超过 %d 个值的内存限制":   "request.security 集合超過 %d 個值的記憶體限制",
+	"request.security 的表达式不能返回绘图或不支持的集合": "request.security 的運算式不能傳回繪圖或不支援的集合",
 }
 
 // Each simplified character, and at the same place the traditional one for it.

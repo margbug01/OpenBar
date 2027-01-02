@@ -3369,4 +3369,7 @@ var ar = map[string]string{
 	"加拿大股":                    "الأسهم الكندية",
 	"多伦多证券交易所":                "بورصة تورونتو",
 	"Yahoo Finance 行情，数据可能延迟": "أسعار Yahoo Finance؛ قد تتأخر البيانات",
+
+	"request.security 集合超过 %d 个值的内存限制":   "تتجاوز مجموعات request.security حد الذاكرة البالغ %d قيمة",
+	"request.security 的表达式不能返回绘图或不支持的集合": "لا يمكن لتعبيرات request.security إرجاع الرسومات أو المجموعات غير المدعومة",
 }

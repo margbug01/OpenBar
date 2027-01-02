@@ -197,10 +197,10 @@ func resize(s []int, n int) []int {
 	return s[:n]
 }
 
-// value is the request's value in slot on chart bar i.
-func (e *extRun) value(r *secRun, slot, i int, lookahead, gaps bool) float64 {
+// index is the requested bar whose value is seen on chart bar i.
+func (e *extRun) index(i int, lookahead, gaps bool) int {
 	if e.pending {
-		return nan
+		return -1
 	}
 	at := e.off
 	if lookahead {
@@ -208,9 +208,9 @@ func (e *extRun) value(r *secRun, slot, i int, lookahead, gaps bool) float64 {
 	}
 	k := at[i]
 	if k < 0 || gaps && i > 0 && at[i-1] == k {
-		return nan
+		return -1
 	}
-	return r.sub.buf[slot][k]
+	return k
 }
 
 // secsChanged is whether the bars Env.Security gives a request of the last

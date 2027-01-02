@@ -3092,4 +3092,7 @@ var en = map[string]string{
 	"红色":  "Red",
 	"蓝色":  "Blue",
 	"绿色":  "Green",
+
+	"request.security 集合超过 %d 个值的内存限制":   "request.security collections exceed the memory limit of %d values",
+	"request.security 的表达式不能返回绘图或不支持的集合": "request.security expressions cannot return drawings or unsupported collections",
 }

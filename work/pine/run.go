@@ -367,6 +367,9 @@ type Machine struct {
 	lastFrom      int             // actual start bar of the last Run, for tests
 	secs          map[int]*secRun // request.security's longer bars and values, by call
 	parent        *Machine        // the script's, for request.security's expression: what it reads of it
+
+	secSnapshots    map[int][]*securitySnapshot // collection result snapshots by result slot and requested bar
+	secSnapshotSize int
 }
 
 // Shows is whether item key shows in where (DisplayPane, DisplayStatusLine,
@@ -530,6 +533,7 @@ func (s *Script) Run(m *Machine, bars []market.Bar, inputs []float64, from int, 
 		}
 	}
 	if from == 0 {
+		m.secSnapshots, m.secSnapshotSize = nil, 0
 		m.arrs, m.obj = arrays{byID: map[int][]float64{}}, objects{}
 		m.savedStrat, m.savedAt = nil, -1
 		m.marks = reach{}

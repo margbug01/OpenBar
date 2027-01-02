@@ -3504,4 +3504,7 @@ var vi = map[string]string{
 	"没保存上：%s":  "Không lưu được: %s",
 	"确认提交真实交易": "Gửi lệnh thật",
 	"计价币":      "Tiền định giá",
+
+	"request.security 集合超过 %d 个值的内存限制":   "Bộ sưu tập request.security vượt giới hạn bộ nhớ %d giá trị",
+	"request.security 的表达式不能返回绘图或不支持的集合": "Biểu thức request.security không thể trả về hình vẽ hoặc bộ sưu tập không được hỗ trợ",
 }

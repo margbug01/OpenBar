@@ -149,9 +149,12 @@ type compiler struct {
 	top      stmt // enclosing top-level statement
 	// outer is the scope around request.security, for its expression's
 	// compiler: see outerName.
-	outer   *scope
-	preRun  []func(*Machine)
-	inOuter map[string]bool
+	outer       *scope
+	outerGlobal *scope
+	outerTop    stmt
+	preRun      []securityReplayStep
+	replayed    map[stmt]bool
+	inOuter     map[string]bool
 	// times are the places among Script.Times of the input.time's calls: one
 	// compiled again for request.security has the value of the script's.
 	times map[token]int
