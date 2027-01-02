@@ -680,6 +680,10 @@ tbody td {
   margin-block-end: 0;
 }
 
+.panel code {
+  overflow-wrap: anywhere;
+}
+
 /* Native Accordion FAQ */
 .faq-list {
   display: grid;
