@@ -42,12 +42,6 @@ openbar-release cut 0.12.14 -mode local   # local parallel build + concurrent up
 openbar-release cut 0.12.14 -mode tag     # tag push for GitHub Actions release
 ```
 
-## Low-Memory Mobile Testing (macOS)
-
-- **iOS Simulator**: always slim simulators with `simslim` (`simslim on <UDID> --no-boot` for newly created devices; ~550 MB vs ~2.8 GB stock) and shut down after testing.
-- **Android APK fast UI/GL checks**: prefer `apksim` (zero VM, ~270 MB with ANGLE EGL; requires `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools` or `apksim gles install` so `libmygoapp.so` renders on GPU via `libGLESv3`).
-- **Full Android Emulator (AVD)**: launch with `avdslim launch <avd> --ram=1536` (never pass `-port` after `--`; tune new AVDs with `avdslim tune-avd <avd> --ram=1536`), and stop cleanly (`adb emu kill && adb kill-server`) when done.
-
 ## Non-Negotiable Repository Invariants
 
 1. **Bilingual UI (zh-CN / en)**: Every user-visible Chinese string must go through `lang.T` or `lang.F` with a matching translation in `work/lang/en.go`. `go test ./lang` and `TestEnglishShowsNoChinese` must pass. Spanish (`work/lang/es.go`), Vietnamese (`work/lang/vi.go`) and Arabic (`work/lang/ar.go`) may lack words, which show in English: translate a new string there if you can, but it is not required. Arabic mirrors the window: give uneven paddings as `Pad(…).Logical()`, and pass a number with its sign through `lang.Signed` or `lang.F`, or `-20` reads `20-`.

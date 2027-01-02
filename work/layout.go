@@ -35,6 +35,7 @@ const (
 // the replay stay among the charts of one group (chartGroups).
 type syncSettings struct {
 	Symbol, Interval, Crosshair, Time bool
+	PriceScale                        bool `json:",omitempty"`
 	OwnReplay                         bool `json:",omitempty"`
 }
 
@@ -50,6 +51,7 @@ type crossPoint struct {
 	from  *cell
 	t     int64
 	price float64
+	fy    float32 // pointer y as a fraction of the plot height, -1 when out of it
 }
 
 // A layoutKind is a layout: its name, and how it splits the chart area, as
@@ -171,7 +173,7 @@ func (a *application) findCross(c *cell, hx, hy float32, over bool) {
 	if len(bars) == 0 || hx >= a.plotW || hy >= a.boxH-timeH {
 		return
 	}
-	price := math.NaN()
+	price, fy := math.NaN(), float32(-1)
 	if hy < a.plotH {
 		// At the middle of the pixel the chart draws its crosshair's
 		// line at: the price it reads there, not the one under the
@@ -182,9 +184,12 @@ func (a *application) findCross(c *cell, hx, hy float32, over bool) {
 			py = midPixel(r.Y+hy, a.dpi) - r.Y
 		}
 		price = a.shown.at(py, a.axis)
+		if a.plotH > 0 {
+			fy = py / a.plotH
+		}
 	}
 	_, t := a.hoverSlot(hx)
-	a.cross = crossPoint{from: c, t: t, price: price}
+	a.cross = crossPoint{from: c, t: t, price: price, fy: fy}
 }
 
 // syncedSlot is the bar slot on this chart at the time of the crosshair on
@@ -288,6 +293,7 @@ func (a *application) syncTime() {
 				return
 			}
 			same := a.interval == src.interval
+			before := a.view.spacing
 			if same {
 				a.view.spacing = v.spacing
 			}
@@ -301,6 +307,16 @@ func (a *application) syncTime() {
 				a.view.offset = indexAtSched(bars, edge, a.intervalMs(), a.schedule()) - float32(m-1)
 			}
 			a.clampView(&a.view, a.plotW, m)
+			if same && before > 0 && a.view.spacing > 0 && a.view.spacing != before && a.lockRatio && a.scale.manual {
+				m := a.axis
+				if m.band() > 0 {
+					if a.ratioTarget > 0 {
+						applyScaleRatio(&a.scale, m, a.view.spacing, a.ratioTarget, m.h*m.top+m.band()/2)
+					} else {
+						a.ratioZoom(float64(before/a.view.spacing), a.plotH/2)
+					}
+				}
+			}
 		})
 	}
 }
@@ -734,6 +750,7 @@ func (a *application) layoutChoices(t *ui.Theme, k palette, m *menuKeys) {
 				{&sync.Crosshair, "十字线", "鼠标在一个图表上，其他图表在同一时间画竖线", nil},
 				{&sync.Interval, "周期|同步", "换周期时所有图表一起换", func() { a.syncCharts(false, true) }},
 				{&sync.Time, "时间", "拖动或缩放一个图表，其他图表跟着到同一时间", func() { a.on(a.activeCell(), a.syncTime) }},
+				{&sync.PriceScale, "价格坐标", "在一个图表上锁定价格标尺比率或输入价格/柱比率，其他图表也跟着", func() { a.syncPriceScale(a.activeCell()) }},
 			} {
 				onValue := ui.NewSignal(*o.on)
 				ui.Checkbox(onValue, lang.T(o.name)).OnChange(func() {

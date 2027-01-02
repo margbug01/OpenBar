@@ -253,7 +253,7 @@ func (v *view) lock(w float32, n int, right float32, start bool) {
 // drag, a reset or another chart synced, the glide ends.
 type glide struct {
 	zoom float64
-	x    float32
+	x, y float32
 	pan  float32
 	at   time.Time
 	last view
@@ -320,6 +320,34 @@ func (s *prices) zoom(f, p float64, m axis) {
 	}
 	f = min(max((hi-lo)*f, least), most) / (hi - lo)
 	s.lo, s.hi = m.price(tp-(tp-lo)*f), m.price(tp+(hi-tp)*f)
+}
+
+// scaleRatioOf is the price-to-bar ratio of s: the change along the scale
+// across one bar width, in price units (log units on a log axis).
+func scaleRatioOf(s prices, m axis, spacing float32) float64 {
+	if s.hi <= s.lo || m.band() <= 0 || spacing <= 0 {
+		return 0
+	}
+	span := m.t(s.hi) - m.t(s.lo)
+	if span <= 0 || math.IsNaN(span) || math.IsInf(span, 0) {
+		return 0
+	}
+	return span / float64(m.band()) * float64(spacing)
+}
+
+// applyScaleRatio scales s about height y, so its price-to-bar ratio becomes
+// target, as when the ratio is typed by hand or the ratio lock must hold
+// after a resize. It leaves s alone if the ratio is already target.
+func applyScaleRatio(s *prices, m axis, spacing float32, target float64, y float32) {
+	if target <= 0 || math.IsNaN(target) || math.IsInf(target, 0) || s.hi <= s.lo || m.band() <= 0 {
+		return
+	}
+	cur := scaleRatioOf(*s, m, spacing)
+	if cur <= 0 || math.Abs(cur-target) <= target*1e-12 {
+		return
+	}
+	y = min(max(y, m.h*m.top), m.h*m.top+m.band())
+	s.zoom(target/cur, s.at(y, m), m)
 }
 
 // pan moves the prices dy DIPs down the plot, following the pointer.

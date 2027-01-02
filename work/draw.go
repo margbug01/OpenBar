@@ -559,7 +559,9 @@ type barCountdown struct {
 }
 
 func (c barCountdown) paint(p *ui.Painter, axis ui.Rect, left int64) {
-	paint := func() { label(p, axis.X+axisPad(axis.W), axis.Y+c.y, span(countdown(left), c.size, c.ink, 0), alignStart) }
+	paint := func() {
+		label(p, axis.X+axisPad(axis.W), axis.Y+c.y, span(countdown(left), c.size, c.ink, 0), alignStart)
+	}
 	if !c.covered {
 		paint()
 		return
@@ -830,6 +832,12 @@ func (a *application) drawChartBase(p *ui.Painter, r ui.Rect, k palette, hx, hy 
 		if sc.manual && plot.H > 0 {
 			a.scale = sc
 		}
+	}
+	// Hold the locked price-to-bar ratio through layout resizes, symbol
+	// changes and synced zooms, not only the zoom that just happened.
+	if plot.H > 0 && sc.manual && sc.hi > sc.lo && a.lockRatio && a.ratioTarget > 0 {
+		applyScaleRatio(&sc, ax, v.spacing, a.ratioTarget, ax.h*ax.top+ax.band()/2)
+		a.scale = sc
 	}
 	if plot.H > 0 {
 		a.shown = sc
@@ -1213,7 +1221,8 @@ func (a *application) drawCrosshair(p *ui.Painter, r ui.Rect, k palette, hx, hy 
 	a.drawPicking(p, plot, bottom, v, k, size, hx, hy, over)
 
 	// The crosshair on another chart of the layout: down this one at its
-	// time, and across at its price on the same market.
+	// time, and across at its price on the same market, or at the same
+	// height in the plot when the markets or price ranges differ.
 	if i, ok := a.syncedSlot(); ok && !over {
 		cx := mid(plot.X + v.x(i, plot.W, n))
 		if cx < plot.X || cx > plot.X+plot.W {
@@ -1221,12 +1230,23 @@ func (a *application) drawCrosshair(p *ui.Painter, r ui.Rect, k palette, hx, hy 
 		}
 		cross := st.Cross.or(k.cross)
 		dash(p, cx, plot.Y, cx, bottom, px, cross, st.CrossStyle)
-		if pr := a.cross.price; plot.H > 0 && a.cross.from.symbol == a.symbol && !math.IsNaN(pr) {
-			if cy := mid(y(pr)); cy >= plot.Y && cy <= plot.Y+plot.H {
+		if plot.H > 0 {
+			cy := float32(-1)
+			text := ""
+			if pr := a.cross.price; a.cross.from.symbol == a.symbol && !math.IsNaN(pr) {
+				if yy := mid(y(pr)); yy >= plot.Y && yy <= plot.Y+plot.H {
+					cy, text = yy, priceText(pr)
+				}
+			}
+			if cy < 0 && a.cross.fy >= 0 && a.cross.fy <= 1 {
+				cy = plot.Y + a.cross.fy*plot.H
+				text = priceText(priceAt(cy))
+			}
+			if cy >= plot.Y && cy <= plot.Y+plot.H {
 				dash(p, plot.X, cy, plot.X+plot.W, cy, px, cross, st.CrossStyle)
 				coverTimer(cy)
 				p.Fill(ui.Rect{X: plot.X + plot.W, Y: cy - 10, W: a.axisWidth(), H: 20}, k.label, 2)
-				label(p, axisX, cy, span(priceText(pr), size+0.5, k.onLabel, 0), alignStart)
+				label(p, axisX, cy, span(text, size+0.5, k.onLabel, 0), alignStart)
 			}
 		}
 		ts := span(st.crossTime(timeAtSched(bars, float32(i), ivMs, m.sched), ivMs), size+0.5, k.onLabel, 0)

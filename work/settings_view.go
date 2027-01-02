@@ -76,6 +76,7 @@ func (a *application) openSettings() {
 	a.before, a.editing, a.dialog = a.set.Chart, true, true
 	for _, c := range a.allCells() {
 		c.beforeBars = new(c.barStyle())
+		c.beforeScale, c.beforeRatio, c.beforeLock = c.scale, c.ratioTarget, c.lockRatio
 	}
 	a.oandaBefore = a.set.Oanda
 	a.proxyBefore, a.proxyTest = a.set.Proxy, proxyTest{gen: a.proxyTest.gen + 1}
@@ -116,6 +117,7 @@ func (a *application) closeSettings(keep bool) {
 		}
 		if !keep {
 			c.putBarStyle(*c.beforeBars)
+			c.scale, c.ratioTarget, c.lockRatio = c.beforeScale, c.beforeRatio, c.beforeLock
 			c.repaintData()
 		}
 		c.beforeBars = nil
@@ -649,6 +651,24 @@ func (a *application) scalesPage(t *ui.Theme, k palette) {
 
 		priceOnlyValue := ui.NewSignal(st.PriceOnly)
 		ui.Checkbox(priceOnlyValue, lang.T("仅缩放 K 线")).OnChange(func() { st.PriceOnly = priceOnlyValue.Peek(); a.publishUI(); a.cell.repaintData() }).Key("check-仅缩放 K 线").Style(s.Margin(s.Pad(0, 0, 0, 12).Logical()))
+	})
+	// The inverse of 自动缩放价格: a locked ratio keeps the two axes' proportions,
+	// an automatic axis refits itself, so turning one on turns the other off.
+	locked := ui.NewSignal(a.lockRatio)
+	ratio := ui.NewSignal(a.ratioSetting())
+	a.checkRow(&a.lockRatio, "锁定价格标尺比率", func() {
+		ui.NumberInput(ratio, 0, 1e18, scaleRatioStep(ratio.Peek()), preciseInput).OnChange(func() {
+			if v := ratio.Peek(); a.lockRatio && v > 0 {
+				a.applyScaleRatioSetting(v)
+			}
+		}).Key("scale-ratio").Label(lang.T("价格/柱比率")).Tooltip(lang.T("价格/柱比率")).Style(s.Width(140), s.NoShrink(true)).Disabled(func() bool { return !locked.Get() })
+	}, func() {
+		a.setLockScaleRatioState(a.lockRatio)
+		locked.Set(a.lockRatio)
+		ratio.Set(a.ratioSetting())
+	})
+	rowHint(func() {
+		ui.Text(lang.T("缩放时间轴时，价格轴按同一比例缩放，保持两个坐标的比率不变")).Style(s.FontSize(12), s.TextColor(t.TextMuted))
 	})
 	row("自动和对数按钮", func() {
 		a.dropdown("自动和对数按钮", buttonModes, st.Buttons, func(v string) { st.Buttons = v })

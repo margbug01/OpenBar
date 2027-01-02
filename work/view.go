@@ -1290,13 +1290,7 @@ func (a *application) scaleButtons(k palette, near *ui.Signal[bool]) {
 		}))
 	}
 	auto.OnClick(func() {
-		if a.scale.manual {
-			a.scale = prices{}
-		} else {
-			a.manualScale()
-		}
-		a.publishUI()
-		a.cell.repaintData()
+		a.setAutoScale(a.scale.manual)
 	})
 	log.OnClick(func() {
 		st.Scale = map[bool]string{true: "", false: "log"}[st.Scale == "log"]
@@ -1360,8 +1354,12 @@ func (a *application) zoomBar(k palette, chart ui.Element, near *ui.Signal[bool]
 			})
 		})
 	}
-	action(in, func(n int) { a.view.zoom(zoomPerNotch, a.plotW/2, a.plotW, n, a.widest()) })
-	action(out, func(n int) { a.view.zoom(1/zoomPerNotch, a.plotW/2, a.plotW, n, a.widest()) })
+	action(in, func(n int) {
+		a.zoomTime(zoomPerNotch, a.plotW/2, a.plotH/2, n)
+	})
+	action(out, func(n int) {
+		a.zoomTime(1/zoomPerNotch, a.plotW/2, a.plotH/2, n)
+	})
 	action(back, func(int) { a.view.pan(a.view.spacing) })
 	action(on, func(int) { a.view.pan(-a.view.spacing) })
 	action(reset, func(int) { a.resetView() })
@@ -1458,13 +1456,14 @@ func (a *application) chartMenu(m *ui.Menu, price float64, x, y float32) {
 	m.Item(lang.T("全屏")).ID("fullscreen").Checked(a.chartWindow.fullScreen).OnClick(a.toggleFullScreen)
 	m.Separator()
 	m.Item(lang.T("自动缩放价格")).ID("autoscale").Checked(!a.scale.manual).OnClick(func() {
-		if a.scale.manual {
-			a.scale = prices{}
-		} else {
-			a.manualScale()
-		}
-		a.publishUI()
-		a.cell.repaintData()
+		a.setAutoScale(a.scale.manual)
+	})
+	lockLabel := lang.T("锁定价格标尺比率")
+	if r := a.ratioSetting(); r > 0 {
+		lockLabel = lang.F("锁定价格标尺比率（%s）", formatScaleRatio(r))
+	}
+	m.Item(lockLabel).ID("lock-scale-ratio").Checked(a.lockRatio).OnClick(func() {
+		a.setLockScaleRatio(!a.lockRatio)
 	})
 	m.Item(lang.T("仅缩放 K 线")).ID("price-only").Checked(st.PriceOnly).OnClick(func() {
 		st.PriceOnly = !st.PriceOnly
@@ -1508,7 +1507,7 @@ func (a *application) chartMenu(m *ui.Menu, price float64, x, y float32) {
 // fitted, the panes' too.
 func (a *application) resetView() {
 	a.glide = glide{}
-	a.view, a.scale = view{spacing: defaultView().spacing, offset: a.home()}, prices{}
+	a.view, a.scale = view{spacing: defaultView().spacing, offset: a.home()}, prices{manual: a.lockRatio}
 	for _, pv := range a.paneViews {
 		pv.scale = prices{}
 	}
@@ -1658,9 +1657,9 @@ func (a *application) chartScroll(ev ui.ScrollEvent, now time.Time) bool {
 		a.view.pan(-ev.DX)
 		a.clampView(&a.view, a.plotW, len(bars))
 	case sideways:
-		a.wheel(1, ev.X, -ev.DX, now)
+		a.wheel(1, ev.X, ev.Y, -ev.DX, now)
 	default:
-		a.wheel(f, ev.X, 0, now)
+		a.wheel(f, ev.X, ev.Y, 0, now)
 	}
 	return true
 }
@@ -1675,8 +1674,7 @@ func (a *application) chartZoom(x, y float32, f float64) bool {
 	}
 	switch {
 	case x <= a.plotW:
-		a.view.zoom(float32(f), x, a.plotW, n, a.widest())
-		a.clampView(&a.view, a.plotW, n)
+		a.zoomTime(float32(f), x, y, n)
 	case y < a.plotH:
 		if !a.manualScale() {
 			return false
@@ -1697,12 +1695,199 @@ func (a *application) chartZoom(x, y float32, f float64) bool {
 
 // wheel eases in a mouse wheel's notch: a zoom by f around x, or a pan of
 // dx, added to what the glide has still to do unless the view moved since.
-func (a *application) wheel(f float64, x, dx float32, at time.Time) {
+// y is where the pointer is down the plot, for LockScaleRatio's anchor.
+func (a *application) wheel(f float64, x, y, dx float32, at time.Time) {
 	g := &a.glide
 	if !g.moving() || a.view != g.last || g.tau != 0 {
 		*g = glide{at: at}
 	}
-	g.zoom, g.x, g.pan, g.last = g.zoom+math.Log(f), x, g.pan+dx, a.view
+	g.zoom, g.x, g.y, g.pan, g.last = g.zoom+math.Log(f), x, y, g.pan+dx, a.view
+}
+
+// scaleRatio is the active chart's current price-to-bar ratio: the change
+// along the price scale across one bar width.
+func (a *application) scaleRatio() float64 {
+	s := a.shown
+	if a.scale.manual && a.scale.hi > a.scale.lo {
+		s = a.scale
+	}
+	return scaleRatioOf(s, a.axis, a.view.spacing)
+}
+
+// ratioSetting is the ratio shown in the chart menu and settings field: the
+// locked value while locked, else the ratio the chart currently has.
+func (a *application) ratioSetting() float64 {
+	if a.lockRatio && a.ratioTarget > 0 {
+		return a.ratioTarget
+	}
+	return a.scaleRatio()
+}
+
+// formatScaleRatio writes a price-to-bar ratio about as TradingView does:
+// plain rounded digits, with enough places for small prices.
+func formatScaleRatio(r float64) string {
+	if r <= 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return "—"
+	}
+	places := 4
+	if r < 1 {
+		places = min(max(4, int(math.Ceil(-math.Log10(r)))+3), 12)
+	}
+	s := strconv.FormatFloat(r, 'f', places, 64)
+	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	return s
+}
+
+// scaleRatioStep is a useful +/- step for the ratio input.
+func scaleRatioStep(r float64) float64 {
+	if r <= 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return 0.001
+	}
+	return math.Pow(10, math.Floor(math.Log10(r))-2)
+}
+
+// applyScaleRatioSetting sets the active chart's price scale to target,
+// holding it by hand; it leaves saving to the settings dialog's 确认.
+func (a *application) applyScaleRatioSetting(target float64) {
+	if !(target > 0) || math.IsNaN(target) || math.IsInf(target, 0) {
+		return
+	}
+	a.ratioTarget = target
+	if !a.scale.manual || a.scale.hi <= a.scale.lo {
+		if !a.manualScale() { // before the first frame has shown prices
+			a.scale.manual = true
+		}
+	}
+	m := a.axis
+	if a.scale.hi > a.scale.lo && m.band() > 0 && a.view.spacing > 0 {
+		applyScaleRatio(&a.scale, m, a.view.spacing, target, m.h*m.top+m.band()/2)
+	}
+	a.cell.repaintData()
+	a.syncPriceScale(a.cell)
+}
+
+// setScaleRatio applies a typed price-to-bar ratio and saves it.
+func (a *application) setScaleRatio(target float64) {
+	a.applyScaleRatioSetting(target)
+	a.save()
+	a.publishUI()
+}
+
+// setLockScaleRatio turns 锁定价格标尺比率 on or off. It is the inverse of
+// 自动缩放价格: a locked ratio keeps the two axes' proportions, an automatic
+// axis refits itself, so turning one on turns the other off. Turning it on
+// locks the chart's current ratio; turning it off holds the axis by hand
+// with the ratio unlocked (both switches off).
+func (a *application) putLockRatio(on bool, target float64) {
+	a.lockRatio = on
+	if !on {
+		a.ratioTarget = 0
+		return
+	}
+	if !a.scale.manual || a.scale.hi <= a.scale.lo {
+		if !a.manualScale() { // before the first frame has shown prices
+			a.scale.manual = true
+		}
+	}
+	if target > 0 {
+		a.ratioTarget = target
+		m := a.axis
+		if a.scale.hi > a.scale.lo && m.band() > 0 && a.view.spacing > 0 {
+			applyScaleRatio(&a.scale, m, a.view.spacing, target, m.h*m.top+m.band()/2)
+		}
+	} else if r := a.scaleRatio(); r > 0 {
+		a.ratioTarget = r
+	}
+}
+
+// syncPriceScale copies src's 锁定价格标尺比率 state and ratio to the other
+// charts of its sync group when the layout's 价格坐标 sync is on.
+func (a *application) syncPriceScale(src *cell) {
+	if !a.set.Sync.PriceScale || src == nil {
+		return
+	}
+	var on bool
+	var target float64
+	a.on(src, func() { on, target = a.lockRatio, a.ratioTarget })
+	for _, c := range a.cells[:a.shownCells()] {
+		if c == src || c.syncGroup != src.syncGroup {
+			continue
+		}
+		a.on(c, func() {
+			a.putLockRatio(on, target)
+			c.repaintData()
+		})
+	}
+}
+
+func (a *application) setLockScaleRatioState(on bool) {
+	if on {
+		if !a.manualScale() { // 自动缩放价格 off: the axis is held by hand
+			a.scale.manual = true // before the first frame has shown prices
+		}
+		if r := a.scaleRatio(); r > 0 {
+			a.ratioTarget = r
+		}
+	} else {
+		a.ratioTarget = 0
+	}
+	a.lockRatio = on
+	a.cell.repaintData()
+	a.syncPriceScale(a.cell)
+}
+
+func (a *application) setLockScaleRatio(on bool) {
+	a.setLockScaleRatioState(on)
+	a.save()
+	a.publishUI()
+}
+
+// setAutoScale turns 自动缩放价格 on or off: an automatic axis refits itself
+// to the bars in sight, a held one stays where it is. It is the inverse of
+// 锁定价格标尺比率, so turning it on turns that off.
+func (a *application) setAutoScale(on bool) {
+	wasLocked := a.lockRatio
+	if on {
+		a.scale = prices{}
+		a.lockRatio = false
+		a.ratioTarget = 0
+	} else {
+		a.manualScale()
+	}
+	if wasLocked {
+		a.syncPriceScale(a.cell)
+	}
+	a.save()
+	a.publishUI()
+	a.cell.repaintData()
+}
+
+// zoomTime zooms the time axis by f around x, clamps the view, and scales the
+// price axis by the ratio the time axis actually took. At the time axis's
+// narrowest or widest spacing the price axis stays put, so the ratio holds.
+func (a *application) zoomTime(f, x, y float32, n int) {
+	before := a.view.spacing
+	a.view.zoom(f, x, a.plotW, n, a.widest())
+	a.clampView(&a.view, a.plotW, n)
+	if a.view.spacing != before {
+		a.ratioZoom(float64(before/a.view.spacing), y)
+	}
+}
+
+// ratioZoom scales the price axis by the same factor as the time axis, about
+// the price under the cursor, when LockScaleRatio is on: the two axes keep
+// their ratio. Only an axis held by hand moves, so an automatic one keeps
+// fitting the bars in sight.
+func (a *application) ratioZoom(f float64, y float32) {
+	if !a.lockRatio || !a.scale.manual || f == 1 {
+		return
+	}
+	m := a.axis
+	if m.band() <= 0 {
+		return
+	}
+	y = min(max(y, m.h*m.top), m.h*m.top+m.band())
+	a.scale.zoom(f, a.scale.at(y, m), m)
 }
 
 // glideStep moves the chart its glide's step at now, the charts synced to
@@ -1727,11 +1912,15 @@ func (a *application) glideStep(now time.Time, still bool) bool {
 	}
 	dz, dp := g.zoom*k, g.pan*float32(k)
 	g.zoom, g.pan, g.at = g.zoom-dz, g.pan-dp, now
+	before := a.view.spacing
 	if dz != 0 {
 		a.view.zoom(float32(math.Exp(dz)), g.x, a.plotW, n, a.widest())
 	}
 	a.view.pan(dp)
 	a.clampView(&a.view, a.plotW, n)
+	if dz != 0 && a.view.spacing != before {
+		a.ratioZoom(float64(before/a.view.spacing), g.y)
+	}
 	a.syncTime()
 	a.syncChart()
 	if done {

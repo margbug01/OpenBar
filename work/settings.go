@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -317,6 +318,10 @@ type chartSettings struct {
 	CompareAutoPct bool `json:",omitempty"`
 	// BarsHidden leaves the bars off the chart, its indicators and drawings shown.
 	BarsHidden bool `json:",omitempty"`
+	// LockScaleRatio keeps this chart's price-to-bar ratio fixed; ScaleRatio
+	// is its locked value, 0 to follow the ratio the chart had when locked.
+	LockScaleRatio bool    `json:",omitempty"`
+	ScaleRatio     float64 `json:",omitempty"`
 	// Spacing is the zoom, how many DIPs a bar takes; 0 for the default. It is
 	// this machine's own: see tabItem.
 	Spacing float32 `json:",omitempty"`
@@ -598,6 +603,12 @@ func (cs *chartSettings) fix() {
 		cs.Offset = nil // a view of the past opens at the newest bar
 	}
 	cs.barStyle.fix()
+	if !cs.LockScaleRatio {
+		cs.ScaleRatio = 0
+	}
+	if cs.ScaleRatio < 0 || math.IsNaN(cs.ScaleRatio) || math.IsInf(cs.ScaleRatio, 0) {
+		cs.ScaleRatio = 0
+	}
 	if !slices.ContainsFunc(chartGroups, func(g flagColor) bool { return g.key == cs.SyncGroup }) {
 		cs.SyncGroup = ""
 	}
