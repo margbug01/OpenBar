@@ -489,6 +489,23 @@ func TestKlineCacheTransientMetadataWriteRetriesDeadline(t *testing.T) {
 	}
 }
 
+func makeCacheDirLink(t *testing.T, target, link string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		shell, err := exec.LookPath("pwsh")
+		if err != nil {
+			shell = "powershell.exe"
+		}
+		cmd := exec.Command(shell, "-NoProfile", "-Command", "New-Item -ErrorAction Stop -ItemType Junction -Path $env:KLINE_TEST_LINK -Target $env:KLINE_TEST_TARGET | Out-Null")
+		cmd.Env = append(os.Environ(), "KLINE_TEST_LINK="+link, "KLINE_TEST_TARGET="+target)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("junction: %s %v", out, err)
+		}
+	} else if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestKlineCacheRejectsDirectoryLinks(t *testing.T) {
 	c, root, key, now := policyFixture(t)
 	seedPolicyCache(t, c, root, key, 10)
@@ -498,15 +515,7 @@ func TestKlineCacheRejectsDirectoryLinks(t *testing.T) {
 	sentinel := filepath.Join(outside, "keep.txt")
 	os.WriteFile(sentinel, []byte("keep"), 0600)
 	link := filepath.Join(key.group().dir(root), "linked")
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("pwsh", "-NoProfile", "-Command", "New-Item -ItemType Junction -Path $env:KLINE_TEST_LINK -Target $env:KLINE_TEST_TARGET | Out-Null")
-		cmd.Env = append(os.Environ(), "KLINE_TEST_LINK="+link, "KLINE_TEST_TARGET="+outside)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("junction: %s %v", out, err)
-		}
-	} else if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
+	makeCacheDirLink(t, outside, link)
 	defer os.Remove(link)
 	if err := safeKlinePath(root, filepath.Join(link, "keep.txt")); err == nil {
 		t.Fatal("accepted link")
@@ -544,15 +553,7 @@ func TestKlineCachePassthroughWithoutCache(t *testing.T) {
 func TestKlineCacheAllowsLinkedAncestorButRejectsLinkedRoot(t *testing.T) {
 	parent, target := t.TempDir(), t.TempDir()
 	link := filepath.Join(parent, "alias")
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("pwsh", "-NoProfile", "-Command", "New-Item -ItemType Junction -Path $env:KLINE_TEST_LINK -Target $env:KLINE_TEST_TARGET | Out-Null")
-		cmd.Env = append(os.Environ(), "KLINE_TEST_LINK="+link, "KLINE_TEST_TARGET="+target)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("junction: %s %v", out, err)
-		}
-	} else if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	makeCacheDirLink(t, target, link)
 	defer os.Remove(link)
 	root := filepath.Join(link, "klines")
 	if err := os.Mkdir(root, 0700); err != nil {
